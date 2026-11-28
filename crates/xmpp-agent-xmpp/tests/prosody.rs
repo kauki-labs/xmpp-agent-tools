@@ -3,6 +3,7 @@
 //! `SSL_CERT_FILE`, which is process-wide.
 
 use std::fs;
+use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -15,6 +16,8 @@ use tokio::time::timeout;
 use xmpp_agent_xmpp::{Config, Event, XmppClient};
 
 const ROOM: &str = "room@rooms.localhost";
+/// The same room as typed by a caller; the server sends it back casefolded.
+const ROOM_MIXED: &str = "Room@Rooms.localhost";
 
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
@@ -149,12 +152,17 @@ struct Server {
 
 impl Server {
     fn new(bin: PathBuf) -> Server {
+        Server::with_pki(bin, shared_pki())
+    }
+
+    /// A server whose certificate comes from `pki`, which may hold a CA the process does not trust.
+    fn with_pki(bin: PathBuf, pki: &Path) -> Server {
+        shared_pki(); // the trust root is set before any connection
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let n = COUNT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("xat-prosody-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("data")).unwrap();
-        let pki = shared_pki();
         for f in ["srv.key", "srv.pem"] {
             fs::copy(pki.join(f), dir.join(f)).unwrap();
         }
@@ -258,23 +266,36 @@ async fn connect(c2s: u16, user: &str) -> (XmppClient, Receiver<Event>) {
         .unwrap_or_else(|e| panic!("connect {user}: {e}"))
 }
 
-/// A started server with `alice` and `bob`, or `None` (the test is skipped) without `XAT_TEST_PROSODY_BIN`.
-fn new_server() -> Option<Server> {
-    let Some(bin) = std::env::var_os("XAT_TEST_PROSODY_BIN") else {
-        eprintln!("skipped: XAT_TEST_PROSODY_BIN is not set");
-        return None;
-    };
-    let mut server = Server::new(PathBuf::from(bin));
+/// The `prosody` binary, or `None` (the test `name` is skipped) without `XAT_TEST_PROSODY_BIN`.
+fn prosody_bin(name: &str) -> Option<PathBuf> {
+    let bin = std::env::var_os("XAT_TEST_PROSODY_BIN").map(PathBuf::from);
+    if bin.is_none() {
+        // straight to stderr: the test harness captures `eprintln!` of a passing test
+        let _ = writeln!(
+            std::io::stderr(),
+            "SKIPPED {name}: XAT_TEST_PROSODY_BIN is not set"
+        );
+    }
+    bin
+}
+
+/// Register `alice` and `bob`, then start.
+fn register_and_start(mut server: Server) -> Server {
     for u in ["alice", "bob"] {
         server.ctl(&["register", u, "localhost", &format!("pw-{u}")]);
     }
     server.start();
-    Some(server)
+    server
+}
+
+/// A started server with `alice` and `bob`, or `None` (the test `name` is skipped) without `XAT_TEST_PROSODY_BIN`.
+fn new_server(name: &str) -> Option<Server> {
+    prosody_bin(name).map(|bin| register_and_start(Server::new(bin)))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn against_a_real_prosody() {
-    let Some(mut server) = new_server() else {
+    let Some(mut server) = new_server("against_a_real_prosody") else {
         return;
     };
 
@@ -311,7 +332,7 @@ async fn against_a_real_prosody() {
     pass("direct messages both ways, chat state");
 
     // 3. rooms: join, groupchat, the real JID, our own echo
-    alice.join_room(ROOM, "alice").await.unwrap();
+    alice.join_room(ROOM_MIXED, "alice").await.unwrap();
     bob.join_room(ROOM, "bob").await.unwrap();
     let id1 = alice.send_groupchat(ROOM, "hello room").await.unwrap();
     let (real, mid) = expect(&mut bob_rx, 10, "groupchat to bob", |e| match e {
@@ -351,16 +372,22 @@ async fn against_a_real_prosody() {
         .correct(ROOM, true, &id1, "hello room (fixed)")
         .await
         .unwrap();
-    let replaces = expect(&mut bob_rx, 10, "correction", |e| match e {
+    let (replaces, own) = expect(&mut bob_rx, 10, "correction", |e| match e {
         Event::Groupchat {
             replaces: Some(r),
             body,
+            id,
             ..
-        } if body == "hello room (fixed)" => Some(r.clone()),
+        } if body == "hello room (fixed)" => Some((r.clone(), id.clone())),
         _ => None,
     })
     .await;
     assert_eq!(replaces, id1);
+    assert_eq!(
+        own.as_deref(),
+        Some(id2.as_str()),
+        "the correction keeps its own id"
+    );
     alice.react(ROOM, true, &id1, &["\u{1F44D}"]).await.unwrap();
     let (target, emojis) = expect(&mut bob_rx, 10, "reaction", |e| match e {
         Event::Reaction {
@@ -406,6 +433,8 @@ async fn against_a_real_prosody() {
     );
     let all = bob.history(Some(ROOM), true, 50, None).await.unwrap();
     assert_eq!(all.len(), 7, "{all:?}");
+    let mixed = bob.history(Some(ROOM_MIXED), true, 50, None).await.unwrap();
+    assert_eq!(mixed.len(), 7, "a room given in mixed case: {mixed:?}");
     assert!(all[0].from.starts_with(ROOM) && !all[0].stamp.is_empty());
     let dm = bob
         .history(Some("alice@localhost"), false, 10, None)
@@ -415,7 +444,6 @@ async fn against_a_real_prosody() {
         dm.iter().map(|a| a.body.as_str()).collect::<Vec<_>>(),
         ["hello bob", "hello alice"]
     );
-    let _ = id2;
     pass("history paging (room, three pages) and a direct-message archive");
 
     // 6. upload round trip
@@ -437,14 +465,19 @@ async fn against_a_real_prosody() {
     })
     .await;
     server.start();
-    expect(&mut alice_rx, 90, "alice reconnected", |e| {
-        matches!(e, Event::Reconnected).then_some(())
+    // the server lost every session: both bind anew
+    let resumed = expect(&mut alice_rx, 90, "alice reconnected", |e| match e {
+        Event::Reconnected { resumed } => Some(*resumed),
+        _ => None,
     })
     .await;
-    expect(&mut bob_rx, 90, "bob reconnected", |e| {
-        matches!(e, Event::Reconnected).then_some(())
+    assert!(!resumed, "alice resumed a session the server no longer has");
+    let resumed = expect(&mut bob_rx, 90, "bob reconnected", |e| match e {
+        Event::Reconnected { resumed } => Some(*resumed),
+        _ => None,
     })
     .await;
+    assert!(!resumed, "bob resumed a session the server no longer has");
     alice
         .send_chat("bob@localhost", "after the restart")
         .await
@@ -509,7 +542,9 @@ impl Proxy {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dropped_connection_resumes_the_session() {
-    let Some(server) = new_server() else { return };
+    let Some(server) = new_server("a_dropped_connection_resumes_the_session") else {
+        return;
+    };
     let proxy = Proxy::start(server.c2s).await;
     let (alice, mut alice_rx) = connect(proxy.port, "alice").await;
     let (bob, _bob_rx) = connect(server.c2s, "bob").await;
@@ -524,10 +559,12 @@ async fn a_dropped_connection_resumes_the_session() {
         matches!(e, Event::Reconnecting).then_some(())
     })
     .await;
-    expect(&mut alice_rx, 60, "reconnected", |e| {
-        matches!(e, Event::Reconnected).then_some(())
+    let resumed = expect(&mut alice_rx, 60, "reconnected", |e| match e {
+        Event::Reconnected { resumed } => Some(*resumed),
+        _ => None,
     })
     .await;
+    assert!(resumed, "a fresh session, not a resumption");
     expect(&mut alice_rx, 10, "the message sent during the drop", |e| {
         matches!(e, Event::Chat { body, .. } if body == "while you were away").then_some(())
     })
@@ -538,7 +575,9 @@ async fn a_dropped_connection_resumes_the_session() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wrong_password_fails_fast() {
-    let Some(server) = new_server() else { return };
+    let Some(server) = new_server("a_wrong_password_fails_fast") else {
+        return;
+    };
     let cfg = Config {
         jid: "alice@localhost".into(),
         password: "not the password".into(),
@@ -556,4 +595,28 @@ async fn a_wrong_password_fails_fast() {
         started.elapsed()
     );
     pass("a wrong password is refused quickly with Error::Auth");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_certificate_from_an_untrusted_ca_does_not_connect() {
+    let name = "a_certificate_from_an_untrusted_ca_does_not_connect";
+    let Some(bin) = prosody_bin(name) else { return };
+    // the same kind of leaf for `localhost`, signed by a second CA that is not in SSL_CERT_FILE
+    let pki = std::env::temp_dir().join(format!("xat-pki-untrusted-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&pki);
+    fs::create_dir_all(&pki).unwrap();
+    make_pki(&pki);
+    let server = register_and_start(Server::with_pki(bin, &pki));
+    let cfg = Config {
+        jid: "alice@localhost".into(),
+        password: "pw-alice".into(),
+        server: Some(("localhost".into(), server.c2s)),
+    };
+    let err = XmppClient::connect(cfg)
+        .await
+        .err()
+        .expect("a certificate from an untrusted CA must not connect");
+    assert!(matches!(err, xmpp_agent_xmpp::Error::Timeout(_)), "{err:?}");
+    let _ = fs::remove_dir_all(&pki);
+    pass("a certificate from a CA outside SSL_CERT_FILE is refused");
 }
