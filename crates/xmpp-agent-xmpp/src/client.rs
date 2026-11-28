@@ -468,7 +468,7 @@ impl Actor {
             }
             StreamItem::Stream(StreamEvent::Resumed) => {
                 self.unconfirmed.store(false, Ordering::SeqCst);
-                self.emit(Event::Reconnected { resumed: false }).await
+                self.emit(Event::Reconnected { resumed: true }).await
             }
             StreamItem::Stanza(Stanza::Iq(iq)) => self.iq(iq).await,
             StreamItem::Stanza(Stanza::Message(m)) => {
