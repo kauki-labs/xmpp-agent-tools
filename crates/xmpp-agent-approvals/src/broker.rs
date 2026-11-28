@@ -174,6 +174,8 @@ pub enum SubmitError {
     /// The broker's timeout is infinite or not a number, so a request would never expire (Python raises `OverflowError` or
     /// `ValueError` while it words the request).
     TimeoutNotFinite,
+    /// The clock plus the timeout is infinite or not a number, so the request would never expire.
+    DeadlineNotFinite,
 }
 
 impl fmt::Display for SubmitError {
@@ -181,6 +183,7 @@ impl fmt::Display for SubmitError {
         match self {
             Self::IdAllocation => f.write_str("could not allocate a request id"),
             Self::TimeoutNotFinite => f.write_str("the timeout is not a finite number of seconds"),
+            Self::DeadlineNotFinite => f.write_str("the deadline is not a finite point in time"),
         }
     }
 }
