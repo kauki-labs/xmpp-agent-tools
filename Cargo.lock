@@ -2232,6 +2232,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
+name = "xmpp-agent-acp"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "xmpp-agent-client"
+version = "0.1.0"
+
+[[package]]
 name = "xmpp-agent-common"
 version = "0.1.0"
 dependencies = [
