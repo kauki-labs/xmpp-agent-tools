@@ -91,9 +91,14 @@ pub enum Incoming {
         method: String,
         params: Value,
     },
+    /// A request whose id is not an unsigned integer. It cannot be served; the caller answers it with an error that echoes `id`.
+    BadRequest {
+        id: Value,
+    },
 }
 
-/// Decode one line. Ids of requests from the agent must be unsigned integers: the permission reply is keyed by them.
+/// Decode one line. Ids of requests from the agent must be unsigned integers: the permission reply is keyed by them. A request with
+/// another kind of id (a string, a fraction) decodes to [`Incoming::BadRequest`], so that it can be answered instead of hanging the agent.
 pub fn parse_message(line: &str) -> Result<Incoming, Error> {
     let v: Value =
         serde_json::from_str(line).map_err(|e| Error::Protocol(format!("not JSON: {e}")))?;
@@ -101,16 +106,14 @@ pub fn parse_message(line: &str) -> Result<Incoming, Error> {
     let method = v.get("method").and_then(Value::as_str);
     let params = v.get("params").cloned().unwrap_or(Value::Null);
     match (id, method) {
-        (Some(id), Some(method)) => {
-            let id = id
-                .as_u64()
-                .ok_or_else(|| Error::Protocol(format!("request id is not a number: {id}")))?;
-            Ok(Incoming::Request {
-                id,
+        (Some(id), Some(method)) => Ok(match id.as_u64() {
+            Some(n) => Incoming::Request {
+                id: n,
                 method: method.into(),
                 params,
-            })
-        }
+            },
+            None => Incoming::BadRequest { id: id.clone() },
+        }),
         (None, Some(method)) => Ok(Incoming::Notification {
             method: method.into(),
             params,
@@ -119,7 +122,7 @@ pub fn parse_message(line: &str) -> Result<Incoming, Error> {
             let id = id
                 .as_u64()
                 .ok_or_else(|| Error::Protocol(format!("response id is not a number: {id}")))?;
-            let result = match v.get("error") {
+            let result = match v.get("error").filter(|e| !e.is_null()) {
                 Some(e) => Err((
                     e.get("code").and_then(Value::as_i64).unwrap_or(0),
                     e.get("message")
@@ -263,8 +266,8 @@ pub fn permission_response(id: u64, option_id: Option<&str>) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": outcome}})
 }
 
-pub fn error_response(id: u64, code: i64, message: &str) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+pub fn error_response(id: impl Into<Value>, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id.into(), "error": {"code": code, "message": message}})
 }
 
 #[cfg(test)]

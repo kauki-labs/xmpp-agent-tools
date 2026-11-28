@@ -77,11 +77,31 @@ fn parses_a_request_from_the_agent() {
 }
 
 #[test]
-fn rejects_garbage_and_non_numeric_ids() {
+fn rejects_garbage_and_a_response_with_a_non_numeric_id() {
     assert!(parse_message("not json").is_err());
     assert!(parse_message(r#"{"jsonrpc":"2.0"}"#).is_err());
-    assert!(parse_message(r#"{"jsonrpc":"2.0","id":"x","method":"m"}"#).is_err());
+    assert!(parse_message(r#"{"jsonrpc":"2.0","id":"x","result":{}}"#).is_err());
     assert!(parse_message(r#"{"jsonrpc":"2.0","id":1}"#).is_err());
+}
+
+#[test]
+fn a_request_with_a_string_or_fractional_id_is_a_bad_request_that_keeps_the_id() {
+    for id in [json!("x"), json!(1.5), json!(-1)] {
+        let line = json!({"jsonrpc": "2.0", "id": id, "method": "m"}).to_string();
+        assert_eq!(parse_message(&line).unwrap(), Incoming::BadRequest { id });
+    }
+}
+
+#[test]
+fn an_error_response_echoes_any_kind_of_id() {
+    assert_eq!(
+        error_response(json!("abc"), -32600, "bad id"),
+        json!({"jsonrpc": "2.0", "id": "abc", "error": {"code": -32600, "message": "bad id"}})
+    );
+    assert_eq!(
+        error_response(7u64, -32601, "nope"),
+        json!({"jsonrpc": "2.0", "id": 7, "error": {"code": -32601, "message": "nope"}})
+    );
 }
 
 #[test]

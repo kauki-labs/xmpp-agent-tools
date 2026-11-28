@@ -167,7 +167,8 @@ fn turn(id: &Value, prompt: &str, rx: &Receiver<Value>) {
         }
         "grandchild" => {
             let file = std::env::var("XAT_BEAT").expect("XAT_BEAT");
-            Command::new("sh")
+            // Left running on purpose: it is the grandchild the adapter must stop. A thread reaps it if it ends by itself.
+            let mut child = Command::new("sh")
                 .arg("-c")
                 .arg("i=0; while [ $i -lt 100 ]; do echo x >> \"$1\"; i=$((i+1)); sleep 0.1; done")
                 .arg("beat")
@@ -177,6 +178,7 @@ fn turn(id: &Value, prompt: &str, rx: &Receiver<Value>) {
                 .stderr(Stdio::null())
                 .spawn()
                 .unwrap();
+            std::thread::spawn(move || child.wait());
             text("started");
         }
         "slow" => {
