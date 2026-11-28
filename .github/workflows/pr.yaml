@@ -133,6 +133,8 @@ jobs:
       # In the dev shell, not as a flake check: the Nix build sandbox has no resolv.conf and the XMPP client times out there.
       - name: Tests against Prosody
         run: |
+          # The inner shell expands $(...), so the single quotes are on purpose.
+          # shellcheck disable=SC2016
           nix develop -c bash -c 'XAT_TEST_PROSODY_BIN="$(command -v prosody)" cargo test --release --locked --workspace --test prosody'
 
   scrub:
