@@ -523,15 +523,27 @@ mod tests {
     }
 
     #[test]
-    fn leading_space_after_the_slash_shifts_the_args_like_python() {
-        // Python slices the unstripped body by the token length, so each leading space eats one char of the args.
-        assert_eq!(r("/ mode plan"), local("mode", "e plan"));
-        assert_eq!(r("/\u{3000}mode plan"), local("mode", "e plan"));
-        assert_eq!(r("/\u{1c}mode x"), local("mode", "e x"));
+    fn a_space_after_the_prefix_should_not_corrupt_the_args() {
+        assert_eq!(r("/ mode plan"), local("mode", "plan"));
+        assert_eq!(r("/\u{3000}mode plan"), local("mode", "plan"));
+        assert_eq!(r("/\u{1c}mode x"), local("mode", "x"));
+        assert_eq!(r("// simplify x"), harness("simplify", "x", "/simplify x"));
+        assert_eq!(r("/  simplify x"), harness("simplify", "x", "/simplify x"));
+    }
+
+    #[test]
+    fn a_terminal_command_should_be_rejected_before_the_harness_check() {
+        let terminal = ["doctor"];
+        let harness_names = ["doctor", "simplify"];
         assert_eq!(
-            r("/ simplify x"),
-            harness("simplify", "y x", "/simplify y x")
+            route("/doctor", &harness_names, &terminal),
+            rejected(Reason::Interactive, "doctor", &[])
         );
+    }
+
+    #[test]
+    fn a_local_command_should_win_over_a_terminal_command_of_the_same_name() {
+        assert_eq!(route("/stop", &HARNESS, &["stop"]), local("stop", ""));
     }
 
     #[test]
