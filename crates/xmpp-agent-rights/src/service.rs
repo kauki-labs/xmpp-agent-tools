@@ -4,6 +4,8 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
+use serde_json::{Value, json};
+
 use crate::validate::{AgentJid, Assignable, RoomName};
 
 /// One HTTP request, as data.
@@ -143,18 +145,115 @@ impl Service {
     }
 
     /// Answer one request.
-    pub fn handle(&self, _request: &Request) -> Response {
-        let _ = (
-            &self.config,
-            &self.verifier,
-            &self.affiliations,
-            &self.provisioner,
-            &self.audit,
-        );
-        Response {
-            status: 500,
-            body: String::new(),
+    pub fn handle(&self, request: &Request) -> Response {
+        let (operation, caller, response) = self.route(request);
+        self.audit.record(&AuditEntry {
+            caller,
+            operation,
+            status: response.status,
+        });
+        response
+    }
+
+    fn route(&self, request: &Request) -> (&'static str, Option<String>, Response) {
+        let segments: Vec<&str> = request.path.split('/').collect();
+        let (operation, room) = match segments.as_slice() {
+            ["", "v1", "rooms"] => ("room_create", None),
+            ["", "v1", "rooms", room, "members"] => ("room_assign", Some(*room)),
+            _ => return ("unknown", None, failure(404, "not found")),
+        };
+        if request.method != "POST" {
+            return (operation, None, failure(405, "method not allowed"));
         }
+        let Some(caller) = self.verifier_caller(request) else {
+            return (operation, None, failure(401, "unauthorized"));
+        };
+        let response = match self.is_allowed(&caller) {
+            Ok(true) => match room {
+                None => self.create(&request.body),
+                Some(room) => self.assign(room, &request.body),
+            },
+            Ok(false) => failure(403, "forbidden"),
+            Err(BackendError) => failure(503, "the rights could not be checked"),
+        };
+        (operation, Some(caller), response)
+    }
+
+    /// The JID bound to the bearer token, or `None` when there is no well-formed, known token.
+    fn verifier_caller(&self, request: &Request) -> Option<String> {
+        let token = request.authorization.as_deref()?.strip_prefix("Bearer ")?;
+        match token.is_empty() || token.contains(char::is_whitespace) {
+            true => None,
+            false => self.verifier.verify(token),
+        }
+    }
+
+    fn is_allowed(&self, caller: &str) -> Result<bool, BackendError> {
+        let affiliation = self
+            .affiliations
+            .affiliation(&self.config.control_room, caller)?;
+        Ok(matches!(
+            affiliation,
+            RoomAffiliation::Admin | RoomAffiliation::Owner
+        ))
+    }
+
+    fn create(&self, body: &str) -> Response {
+        let Some(name) = field(body, "name").as_deref().and_then(RoomName::parse) else {
+            return failure(400, "invalid room name");
+        };
+        match self.provisioner.create_room(&name) {
+            Ok(created) => Response {
+                status: 200,
+                body: json!({"room": created.room, "created": created.created}).to_string(),
+            },
+            Err(BackendError) => failure(502, OPERATION_FAILED),
+        }
+    }
+
+    fn assign(&self, room: &str, body: &str) -> Response {
+        let Some(room) = RoomName::parse(room) else {
+            return failure(400, "invalid room name");
+        };
+        let Some(jid) = field(body, "jid")
+            .as_deref()
+            .and_then(|jid| AgentJid::parse(jid, &self.config.domain))
+        else {
+            return failure(400, "invalid jid: only agent accounts can be assigned");
+        };
+        let Some(affiliation) = field(body, "affiliation")
+            .as_deref()
+            .and_then(Assignable::parse)
+        else {
+            return failure(400, "invalid affiliation: member or none");
+        };
+        match self.provisioner.set_affiliation(&room, &jid, affiliation) {
+            Ok(()) => Response {
+                status: 200,
+                body: "{}".to_owned(),
+            },
+            Err(BackendError) => failure(502, OPERATION_FAILED),
+        }
+    }
+}
+
+const OPERATION_FAILED: &str = "the room operation failed";
+
+/// A string field of a JSON object body, or `None` when the body is not an object or the field is not a string.
+fn field(body: &str, name: &str) -> Option<String> {
+    match serde_json::from_str::<Value>(body).ok()? {
+        Value::Object(mut fields) => match fields.remove(name)? {
+            Value::String(text) => Some(text),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn failure(status: u16, text: &str) -> Response {
+    Response {
+        status,
+        body: json!({"error": text}).to_string(),
     }
 }
 
