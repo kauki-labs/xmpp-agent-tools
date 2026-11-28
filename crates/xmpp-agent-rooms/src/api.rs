@@ -122,6 +122,13 @@ mod requests {
     }
 
     #[test]
+    fn map_create_should_strip_control_characters_when_a_409_text_has_them() {
+        let error = map_create(409, r#"{"error": "a\nb\u001b[2J"}"#).expect_err("409");
+        let shown = error.to_string();
+        assert!(!shown.chars().any(char::is_control), "{shown:?}");
+    }
+
+    #[test]
     fn create_request_should_post_the_name_when_the_name_is_valid() {
         let request = create_request(&RoomName::parse("lab").expect("valid"));
         assert_eq!(request.path, "/v1/rooms");

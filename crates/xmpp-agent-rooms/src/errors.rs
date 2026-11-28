@@ -123,6 +123,13 @@ impl fmt::Display for RoomsError {
 
 impl std::error::Error for RoomsError {}
 
+impl RoomsError {
+    /// The MCP server stopped or could not start. This is a runtime failure, not a bad setting.
+    pub fn serve_failed(cause: &dyn fmt::Display) -> Self {
+        Self::Config(ConfigError::File(format!("mcp server stopped: {cause}")))
+    }
+}
+
 impl From<ValidationError> for RoomsError {
     fn from(e: ValidationError) -> Self {
         Self::Validation(e)
@@ -157,5 +164,17 @@ mod display {
                 .to_string()
                 .contains("409")
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serve_failed_should_not_be_a_config_error_when_the_server_stops() {
+        let error = RoomsError::serve_failed(&"broken pipe");
+        assert!(!matches!(error, RoomsError::Config(_)), "{error:?}");
+        assert_eq!(error.to_string(), "mcp server stopped: broken pipe");
     }
 }
