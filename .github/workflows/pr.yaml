@@ -112,6 +112,27 @@ jobs:
       - name: Unit tests
         run: nix build -L .#checks.x86_64-linux.test
 
+  # The XMPP tests against a real Prosody (`crates/xmpp-agent-xmpp/tests/prosody.rs`). A separate job so that a Prosody
+  # problem does not hide a unit-test result, and so that it can be made non-required on its own.
+  prosody:
+    name: prosody
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Tests against Prosody
+        run: nix build -L .#checks.x86_64-linux.prosody
+
   scrub:
     name: scrub
     runs-on: ubuntu-24.04
@@ -154,7 +175,7 @@ jobs:
 
   merge-gate:
     name: Merge gate
-    needs: [changes, tests, mutation, rust, scrub, workflows]
+    needs: [changes, tests, mutation, rust, prosody, scrub, workflows]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
