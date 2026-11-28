@@ -113,7 +113,7 @@ jobs:
         run: nix build -L .#checks.x86_64-linux.test
 
   # The XMPP tests against a real Prosody (`crates/xmpp-agent-xmpp/tests/prosody.rs`). A separate job so that a Prosody
-  # problem does not hide a unit-test result, and so that it can be made non-required on its own.
+  # problem does not hide a unit-test result. To stop requiring it, remove it from the `needs` of `Merge gate`.
   prosody:
     name: prosody
     needs: changes
@@ -131,11 +131,12 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
       # In the dev shell, not as a flake check: the Nix build sandbox has no resolv.conf and the XMPP client times out there.
+      # A test skips itself when XAT_TEST_PROSODY_BIN is unset, and a skip passes, so the command stops if there is no executable.
       - name: Tests against Prosody
         run: |
           # The inner shell expands $(...), so the single quotes are on purpose.
           # shellcheck disable=SC2016
-          nix develop -c bash -c 'XAT_TEST_PROSODY_BIN="$(command -v prosody)" cargo test --release --locked --workspace --test prosody'
+          nix develop -c bash -euc 'XAT_TEST_PROSODY_BIN="$(command -v prosody)"; test -x "$XAT_TEST_PROSODY_BIN"; export XAT_TEST_PROSODY_BIN; cargo test --release --locked --workspace --test prosody'
 
   scrub:
     name: scrub

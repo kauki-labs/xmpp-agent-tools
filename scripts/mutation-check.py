@@ -84,9 +84,10 @@ MUTATIONS = [
     ("ci/changes", "docs always count as docs", 'code = any(not p.startswith(".github/") and not _is_doc(p) for p in paths)', 'code = any(not p.startswith(".github/") and not _is_doc(p) and not p.startswith("docs/") for p in paths)'),
     ("ci/changes", "blank lines count as paths", "    paths = [p.strip() for p in paths if p and p.strip()]", "    paths = [p for p in paths if p]"),
     ("ci/changes", "rust sources are not rust", 'return path.endswith((".rs", ".nix")) or', 'return path.endswith((".rss", ".nix")) or'),
+    ("ci/changes", "crates fixtures are not rust", 'path.startswith((".cargo/", "crates/"))', 'path.startswith((".cargo/", "crate/"))'),
     ("ci/changes", "nix files are not rust", 'return path.endswith((".rs", ".nix")) or', 'return path.endswith((".rs", ".nixx")) or'),
     ("ci/changes", "cargo manifests are not rust", '"Cargo.toml", "Cargo.lock", ', ""),
-    ("ci/changes", "the cargo directory is not rust", 'or path.startswith(".cargo/")', "or False"),
+    ("ci/changes", "the cargo directory is not rust", 'path.startswith((".cargo/", "crates/"))', 'path.startswith(("crates/",))'),
     ("ci/changes", "outputs are inverted", "'true' if value else 'false'", "'false' if value else 'true'"),
     # ci: scrub check
     ("ci/scrub", "domain rule off", '("internal-domain", re.compile(r"kauki\\.xyz", re.IGNORECASE)),', '("internal-domain", re.compile(r"neverneverxyz", re.IGNORECASE)),'),
