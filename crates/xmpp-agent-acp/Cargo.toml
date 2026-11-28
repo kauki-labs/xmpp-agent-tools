@@ -11,6 +11,10 @@ publish.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 
+# The agent runs in its own process group; shutdown kills the group.
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 # A scripted ACP agent for the integration tests; it is not part of the API.
 [[bin]]
 name = "fake-acp-agent"

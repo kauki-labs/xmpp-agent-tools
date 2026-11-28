@@ -1,9 +1,10 @@
 //! The process part: spawn the agent, run the JSON-RPC exchange, deliver events.
 //!
 //! One reader task decodes the agent's stdout and is the only producer of events, so `Done` always follows the turn's updates.
-//! Dropping every handle (or calling [`AcpSession::shutdown`]) kills the agent.
+//! Dropping every handle (or calling [`AcpSession::shutdown`]) kills the agent and every process it started: the agent runs in its own
+//! process group (Unix), and the group gets `SIGKILL`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -12,7 +13,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
@@ -21,6 +22,8 @@ use crate::protocol::{self, AgentEvent, Error, Incoming};
 
 const EVENT_BUFFER: usize = 1024;
 const STDERR_LINES: usize = 20;
+/// A line from the agent over this many bytes (8 MiB) is dropped, so that a runaway agent cannot fill the memory.
+const MAX_LINE: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct SpawnConfig {
@@ -44,6 +47,8 @@ struct Shared {
     next_id: AtomicU64,
     pending: Mutex<HashMap<u64, Pending>>,
     kill: Mutex<Option<oneshot::Sender<()>>>,
+    /// Ids of permission requests the client has seen and not answered; `cancel` answers them as cancelled.
+    permissions: Mutex<HashSet<u64>>,
     /// Set while `session/load` replays history: those updates are dropped, not posted again.
     replaying: AtomicBool,
 }
@@ -103,6 +108,9 @@ type Spawned = (AcpSession, mpsc::Receiver<AgentEvent>);
 
 impl AcpSession {
     /// Start the agent, run `initialize` and `session/new`.
+    ///
+    /// There is no timeout: an agent that never answers the handshake keeps this future waiting. Wrap the call in
+    /// [`tokio::time::timeout`]; dropping the future kills the agent.
     pub async fn spawn(cfg: SpawnConfig) -> Result<Spawned, Error> {
         let (shared, rx) = start(&cfg)?;
         shared.call(protocol::initialize_request).await?;
@@ -118,6 +126,7 @@ impl AcpSession {
     }
 
     /// Start the agent and `session/load` an existing session. The history the agent replays is dropped.
+    /// Like [`AcpSession::spawn`], it has no timeout of its own.
     pub async fn load(cfg: SpawnConfig, session_id: &str) -> Result<Spawned, Error> {
         let (shared, rx) = start(&cfg)?;
         shared.call(protocol::initialize_request).await?;
@@ -151,10 +160,18 @@ impl AcpSession {
         Ok(())
     }
 
+    /// Cancel the running turn. A permission request the agent still waits on is answered as cancelled, as ACP requires.
     pub async fn cancel(&self) -> Result<(), Error> {
         self.shared
             .write(&protocol::cancel_notification(&self.session_id))
-            .await
+            .await?;
+        let waiting: Vec<u64> = self.shared.permissions.lock().unwrap().drain().collect();
+        for request_id in waiting {
+            self.shared
+                .write(&protocol::permission_response(request_id, None))
+                .await?;
+        }
+        Ok(())
     }
 
     /// Answer an [`AgentEvent::Permission`]: the chosen option id, or `None` for cancelled.
@@ -163,6 +180,7 @@ impl AcpSession {
         request_id: u64,
         option_id: Option<&str>,
     ) -> Result<(), Error> {
+        self.shared.permissions.lock().unwrap().remove(&request_id);
         self.shared
             .write(&protocol::permission_response(request_id, option_id))
             .await
@@ -184,8 +202,11 @@ fn start(cfg: &SpawnConfig) -> Result<(Arc<Shared>, mpsc::Receiver<AgentEvent>),
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // Its own process group, so that a kill reaches a wrapper's children (`npx`, a shell script) too.
+        .process_group(0)
         .kill_on_drop(true)
         .spawn()?;
+    let pid = child.id();
     let stdin = child.stdin.take().expect("stdin is piped");
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
@@ -200,6 +221,7 @@ fn start(cfg: &SpawnConfig) -> Result<(Arc<Shared>, mpsc::Receiver<AgentEvent>),
             },
             // Also fires when every handle is dropped.
             _ = kill_rx => {
+                kill_group(pid);
                 let _ = child.kill().await;
                 "the agent was stopped".to_string()
             }
@@ -210,8 +232,9 @@ fn start(cfg: &SpawnConfig) -> Result<(Arc<Shared>, mpsc::Receiver<AgentEvent>),
     let tail = Arc::new(Mutex::new(VecDeque::<String>::new()));
     let tail_w = tail.clone();
     let stderr_task = tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(l)) = lines.next_line().await {
+        let mut lines = BufReader::new(stderr);
+        while let Ok(Some(line)) = next_line(&mut lines, MAX_LINE).await {
+            let Line::Text(l) = line else { continue };
             let mut t = tail_w.lock().unwrap();
             if t.len() == STDERR_LINES {
                 t.pop_front();
@@ -225,6 +248,7 @@ fn start(cfg: &SpawnConfig) -> Result<(Arc<Shared>, mpsc::Receiver<AgentEvent>),
         next_id: AtomicU64::new(1),
         pending: Mutex::new(HashMap::new()),
         kill: Mutex::new(Some(kill_tx)),
+        permissions: Mutex::new(HashSet::new()),
         replaying: AtomicBool::new(false),
     });
     let (tx, rx) = mpsc::channel(EVENT_BUFFER);
@@ -247,8 +271,9 @@ async fn read_loop(
     stderr_task: tokio::task::JoinHandle<()>,
     tail: Arc<Mutex<VecDeque<String>>>,
 ) {
-    let mut lines = BufReader::new(stdout).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    let mut lines = BufReader::new(stdout);
+    while let Ok(Some(line)) = next_line(&mut lines, MAX_LINE).await {
+        let Line::Text(line) = line else { continue };
         let Some(sh) = shared.upgrade() else { return };
         let Ok(msg) = protocol::parse_message(&line) else {
             continue;
@@ -262,12 +287,16 @@ async fn read_loop(
                         let _ = reply.send(result);
                         None
                     }
-                    Some(Pending::Prompt) => Some(AgentEvent::Done {
-                        stop_reason: match result {
-                            Ok(v) => protocol::stop_reason(&v),
-                            Err((_, message)) => format!("error: {message}"),
-                        },
-                    }),
+                    Some(Pending::Prompt) => {
+                        // The turn is over, so a permission request it left open is moot.
+                        sh.permissions.lock().unwrap().clear();
+                        Some(AgentEvent::Done {
+                            stop_reason: match result {
+                                Ok(v) => protocol::stop_reason(&v),
+                                Err((_, message)) => format!("error: {message}"),
+                            },
+                        })
+                    }
                     None => None,
                 }
             }
@@ -281,7 +310,10 @@ async fn read_loop(
             Incoming::Request { id, method, params } => {
                 if method == "session/request_permission" {
                     match protocol::decode_permission(id, &params) {
-                        Ok(ev) => Some(ev),
+                        Ok(ev) => {
+                            sh.permissions.lock().unwrap().insert(id);
+                            Some(ev)
+                        }
                         // Fail closed: a request this adapter cannot read is cancelled.
                         Err(_) => {
                             let _ = sh.write(&protocol::permission_response(id, None)).await;
@@ -294,6 +326,12 @@ async fn read_loop(
                         .await;
                     None
                 }
+            }
+            Incoming::BadRequest { id } => {
+                let reply =
+                    protocol::error_response(id, -32600, "request id must be an unsigned integer");
+                let _ = sh.write(&reply).await;
+                None
             }
         };
         drop(sh);
@@ -325,4 +363,139 @@ async fn read_loop(
         format!("{why}; stderr: {stderr}")
     };
     let _ = tx.send(AgentEvent::Exited(msg)).await;
+}
+
+/// Kill the process group of the agent (`pid` is also its group id). Nothing to do where there are no process groups.
+fn kill_group(pid: Option<u32>) {
+    #[cfg(unix)]
+    if let Some(group) = pid.and_then(|p| i32::try_from(p).ok()) {
+        // SAFETY: `kill(2)` takes two integers and touches no memory; the negative pid names the group of our own child.
+        // An error (the group is already gone) needs no handling.
+        let _ = unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
+/// One line of the agent's output.
+enum Line {
+    Text(String),
+    /// The line was longer than the limit; it was read to its end and dropped.
+    TooLong,
+}
+
+/// Read one line without its newline. Bytes that are not UTF-8 become U+FFFD, so a bad byte costs one line, not the stream. A line over
+/// `max` bytes gives [`Line::TooLong`] and its bytes are not kept. `None` is the end of the stream.
+async fn next_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max: usize,
+) -> std::io::Result<Option<Line>> {
+    let mut line = Vec::new();
+    let mut too_long = false;
+    let mut any = false;
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            return Ok(any.then(|| finish(line, too_long)));
+        }
+        any = true;
+        let newline = chunk.iter().position(|b| *b == b'\n');
+        let (body, used) = match newline {
+            Some(i) => (&chunk[..i], i + 1),
+            None => (chunk, chunk.len()),
+        };
+        if !too_long {
+            if line.len() + body.len() > max {
+                too_long = true;
+                line = Vec::new();
+            } else {
+                line.extend_from_slice(body);
+            }
+        }
+        reader.consume(used);
+        if newline.is_some() {
+            return Ok(Some(finish(line, too_long)));
+        }
+    }
+}
+
+fn finish(mut line: Vec<u8>, too_long: bool) -> Line {
+    if too_long {
+        return Line::TooLong;
+    }
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    Line::Text(String::from_utf8_lossy(&line).into_owned())
+}
+
+#[cfg(test)]
+mod lines {
+    use super::*;
+
+    async fn all(input: &[u8], max: usize) -> Vec<Option<String>> {
+        let mut reader = input;
+        let mut out = vec![];
+        while let Some(line) = next_line(&mut reader, max).await.unwrap() {
+            out.push(match line {
+                Line::Text(t) => Some(t),
+                Line::TooLong => None,
+            });
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn next_line_should_split_on_newlines_and_strip_a_carriage_return() {
+        assert_eq!(
+            all(b"a\nb\r\n\nc", 100).await,
+            vec![
+                Some("a".into()),
+                Some("b".into()),
+                Some("".into()),
+                Some("c".into())
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn next_line_should_return_none_when_the_stream_is_empty() {
+        assert_eq!(all(b"", 100).await, vec![]);
+    }
+
+    #[tokio::test]
+    async fn next_line_should_keep_a_line_of_exactly_the_limit() {
+        assert_eq!(
+            all(b"abcd\nx\n", 4).await,
+            vec![Some("abcd".into()), Some("x".into())]
+        );
+    }
+
+    #[tokio::test]
+    async fn next_line_should_drop_a_line_over_the_limit_and_read_on() {
+        assert_eq!(all(b"abcde\nx\n", 4).await, vec![None, Some("x".into())]);
+        assert_eq!(all(b"abcdefgh", 4).await, vec![None]);
+    }
+
+    #[tokio::test]
+    async fn next_line_should_replace_bytes_that_are_not_utf8() {
+        assert_eq!(
+            all(b"a\xffb\nok\n", 100).await,
+            vec![Some("a\u{fffd}b".into()), Some("ok".into())]
+        );
+    }
+
+    #[tokio::test]
+    async fn next_line_should_join_a_line_that_spans_several_reads() {
+        let (mut tx, rx) = tokio::io::duplex(4);
+        tokio::spawn(async move {
+            tx.write_all(b"hello w").await.unwrap();
+            tx.write_all(b"orld\nnext\n").await.unwrap();
+        });
+        let mut reader = BufReader::with_capacity(3, rx);
+        let first = next_line(&mut reader, 100).await.unwrap();
+        assert!(matches!(first, Some(Line::Text(t)) if t == "hello world"));
+        let second = next_line(&mut reader, 100).await.unwrap();
+        assert!(matches!(second, Some(Line::Text(t)) if t == "next"));
+    }
 }
