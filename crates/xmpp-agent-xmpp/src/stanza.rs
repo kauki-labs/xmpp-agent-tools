@@ -841,6 +841,33 @@ mod tests {
     }
 
     #[test]
+    fn join_result_should_complete_the_join_when_the_room_was_given_in_mixed_case() {
+        // the server sends JIDs stringprepped: the node and domain casefolded
+        let p = pres("<presence xmlns='jabber:client' from='room@rooms.example.org/bot'/>");
+        assert_eq!(
+            join_result(&p, "Room@Rooms.Example.org", "bot"),
+            Some(Ok(()))
+        );
+    }
+
+    #[test]
+    fn parser_should_mark_our_echo_from_self_when_the_nick_was_set_with_a_mixed_case_room() {
+        let mut p = Parser::new();
+        p.set_nick("Room@Rooms.Example.org", "bot");
+        let got = p.handle(&message("<message xmlns='jabber:client' from='room@rooms.example.org/bot' type='groupchat'><body>mine</body></message>"));
+        assert!(
+            matches!(
+                got.as_slice(),
+                [Event::Groupchat {
+                    from_self: true,
+                    ..
+                }]
+            ),
+            "{got:?}"
+        );
+    }
+
+    #[test]
     fn other_presences_do_not_answer_a_join() {
         for xml in [
             "<presence xmlns='jabber:client' from='room@rooms.example.org/bob'/>",

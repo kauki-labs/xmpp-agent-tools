@@ -15,6 +15,8 @@ use tokio::time::timeout;
 use xmpp_agent_xmpp::{Config, Event, XmppClient};
 
 const ROOM: &str = "room@rooms.localhost";
+/// The same room as typed by a caller; the server sends it back casefolded.
+const ROOM_MIXED: &str = "Room@Rooms.localhost";
 
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
@@ -311,7 +313,7 @@ async fn against_a_real_prosody() {
     pass("direct messages both ways, chat state");
 
     // 3. rooms: join, groupchat, the real JID, our own echo
-    alice.join_room(ROOM, "alice").await.unwrap();
+    alice.join_room(ROOM_MIXED, "alice").await.unwrap();
     bob.join_room(ROOM, "bob").await.unwrap();
     let id1 = alice.send_groupchat(ROOM, "hello room").await.unwrap();
     let (real, mid) = expect(&mut bob_rx, 10, "groupchat to bob", |e| match e {
@@ -406,6 +408,8 @@ async fn against_a_real_prosody() {
     );
     let all = bob.history(Some(ROOM), true, 50, None).await.unwrap();
     assert_eq!(all.len(), 7, "{all:?}");
+    let mixed = bob.history(Some(ROOM_MIXED), true, 50, None).await.unwrap();
+    assert_eq!(mixed.len(), 7, "a room given in mixed case: {mixed:?}");
     assert!(all[0].from.starts_with(ROOM) && !all[0].stamp.is_empty());
     let dm = bob
         .history(Some("alice@localhost"), false, 10, None)
