@@ -15,6 +15,7 @@ XMPP client (any app) <-> XMPP server <-> xmpp_agent_client <-> harness over ACP
 | `xmpp-agent` | The session loop in direct messages: a human on XMPP talks to one agent over ACP, approvals are answered in chat ([details](session-loop.md)). | built, tested against a fake chat and a scripted agent, and in an opt-in test against a throwaway Prosody; never run with a real model |
 | `xmpp_agent_mcp` | Directory and guide tools for everyone. | planned |
 | `xmpp-agent-rooms` | Room creation and assignment as a CLI and an MCP server, in a separate binary that only higher entities get. It holds no XMPP credential: it calls a rights service ([contract](rights-service-api.md)) with a bearer token, and does nothing unless `XAT_CAPABILITIES` contains `rooms`. | built, tested; never run against a real rights service |
+| `xmpp-agent-provision` | Create sandbox, human and bot accounts and rooms on Prosody. [`Provisioner`] holds the operations (`create`, `add-human`, `add-bot`, `reconcile`, `room-create`, `room-assign`, `delete`) over the `Admin` trait; input is validated before any call, a failed run undoes what it did, and passwords come from a `Secrets` source and never print. A `FakeAdmin` records calls for tests. Port of the infra `xmpp_provision.py`. | API built, tested; the XMPP admin client and the CLI are planned |
 
 Facts every module relies on are in [experiments.md](experiments.md): the permission tool receives
 `{tool_name, input, tool_use_id}` and answers `{"behavior":"allow","updatedInput":...}` or `{"behavior":"deny","message":...}`; a

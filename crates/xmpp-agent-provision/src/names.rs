@@ -19,7 +19,9 @@ fn alnum(text: &str, min: usize, max: usize) -> bool {
 /// `[a-z0-9][a-z0-9_]{0,31}`
 fn group_name(text: &str) -> bool {
     let bytes = text.as_bytes();
-    (1..=32).contains(&bytes.len()) && lower_digit(bytes[0]) && bytes.iter().all(|b| lower_digit(*b) || *b == b'_')
+    (1..=32).contains(&bytes.len())
+        && lower_digit(bytes[0])
+        && bytes.iter().all(|b| lower_digit(*b) || *b == b'_')
 }
 
 /// `[0-9]{1,12}`
@@ -57,12 +59,18 @@ pub fn rooms_for(groups: &[&str], muc_host: &str) -> Result<Vec<String>, Invalid
             seen.push(group);
         }
     }
-    Ok(seen.into_iter().map(|g| format!("{g}@{muc_host}")).collect())
+    Ok(seen
+        .into_iter()
+        .map(|g| format!("{g}@{muc_host}"))
+        .collect())
 }
 
 /// `cs-<name>@<domain>` or `obs-<name>@<domain>`.
 pub fn org_jid(group: &str, name: &str, domain: &str) -> Result<String, Invalid> {
-    let (_, prefix) = ORG_PREFIX.iter().find(|(g, _)| *g == group).ok_or(Invalid::OrgGroup)?;
+    let (_, prefix) = ORG_PREFIX
+        .iter()
+        .find(|(g, _)| *g == group)
+        .ok_or(Invalid::OrgGroup)?;
     if !alnum(name, 1, 32) {
         return Err(Invalid::User);
     }
@@ -99,8 +107,15 @@ pub fn room_jid(name: &str, muc_host: &str, allow_org: bool) -> Result<String, I
 pub fn assign_target(domain: &str, jid: &str) -> Result<(), Invalid> {
     let refused = || Invalid::AssignTarget(domain.to_owned());
     let (local, host) = jid.split_once('@').ok_or_else(refused)?;
-    let agent = local.strip_prefix("bot-").is_some_and(|name| alnum(name, 1, 32)) || sandbox_parts(local).is_some();
-    if host == domain && agent { Ok(()) } else { Err(refused()) }
+    let agent = local
+        .strip_prefix("bot-")
+        .is_some_and(|name| alnum(name, 1, 32))
+        || sandbox_parts(local).is_some();
+    if host == domain && agent {
+        Ok(())
+    } else {
+        Err(refused())
+    }
 }
 
 #[cfg(test)]

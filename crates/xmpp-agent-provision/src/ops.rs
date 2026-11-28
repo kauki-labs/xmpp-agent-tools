@@ -2,8 +2,9 @@
 
 use serde::Serialize;
 
-use crate::admin::Admin;
-use crate::error::{Invalid, ProvisionError};
+use crate::admin::{Admin, Affiliation};
+use crate::error::{AdminError, Invalid, ProvisionError};
+use crate::names::{MAX_TTL, assign_target, bot_user, org_jid, room_jid, rooms_for, username};
 use crate::secrets::{Secret, Secrets};
 
 /// The domain of the accounts and the host of the rooms.
@@ -16,8 +17,14 @@ pub struct Site {
 impl Site {
     /// `muc` is `rooms.<domain>`.
     pub fn new(domain: &str) -> Result<Self, Invalid> {
-        let _ = domain;
-        Err(Invalid::NotImplemented)
+        let host = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-';
+        if domain.is_empty() || !domain.chars().all(host) {
+            return Err(Invalid::Domain);
+        }
+        Ok(Self {
+            domain: domain.to_owned(),
+            muc: format!("rooms.{domain}"),
+        })
     }
 
     pub fn domain(&self) -> &str {
@@ -80,11 +87,6 @@ impl<A: Admin, S: Secrets> Provisioner<A, S> {
         &self.admin
     }
 
-    fn todo<T>(&self) -> Result<T, ProvisionError> {
-        let _ = (&self.secrets, &self.site);
-        Err(Invalid::NotImplemented.into())
-    }
-
     /// A sandbox account that expires `ttl` seconds after `now`, a member of each group's room and of every room for `org`.
     pub async fn create(
         &self,
@@ -94,14 +96,43 @@ impl<A: Admin, S: Secrets> Provisioner<A, S> {
         now: u64,
         org: &[String],
     ) -> Result<Created, ProvisionError> {
-        let _ = (id, groups, ttl, now, org, &self.admin);
-        self.todo()
+        if !(1..=MAX_TTL).contains(&ttl) {
+            return Err(Invalid::Ttl(MAX_TTL).into());
+        }
+        let rooms = rooms_for(groups, &self.site.muc)?;
+        let expires_at = now.saturating_add(ttl);
+        let jid = format!("{}@{}", username(id, expires_at)?, self.site.domain);
+        let password = self.secrets.password();
+        self.admin.add_user(&jid, password.expose()).await?;
+        let filled = async {
+            for room in &rooms {
+                self.admin.ensure_room(room).await?;
+                for member in std::iter::once(&jid).chain(org) {
+                    self.admin
+                        .set_affiliation(room, member, Affiliation::Member)
+                        .await?;
+                }
+            }
+            Ok(())
+        };
+        // No half-provisioned account is left behind.
+        if let Err(cause) = filled.await {
+            return Err(undo(cause, self.admin.delete_user(&jid).await));
+        }
+        Ok(Created {
+            jid,
+            password,
+            expires_at,
+            rooms,
+        })
     }
 
     /// An org human account `cs-<name>` or `obs-<name>`; no expiry.
     pub async fn add_human(&self, group: &str, name: &str) -> Result<Human, ProvisionError> {
-        let _ = (group, name);
-        self.todo()
+        let jid = org_jid(group, name, &self.site.domain)?;
+        let password = self.secrets.password();
+        self.admin.add_user(&jid, password.expose()).await?;
+        Ok(Human { jid, password })
     }
 
     /// A bot account `bot-<name>`, a member of those rooms only, plus the org.
@@ -111,8 +142,48 @@ impl<A: Admin, S: Secrets> Provisioner<A, S> {
         groups: &[&str],
         org: &[String],
     ) -> Result<Bot, ProvisionError> {
-        let _ = (name, groups, org);
-        self.todo()
+        let user = bot_user(name)?;
+        if groups.is_empty() {
+            return Err(Invalid::BotNeedsGroup.into());
+        }
+        let rooms = rooms_for(groups, &self.site.muc)?;
+        // No expiry suffix: the server deletes only `sbx-*` accounts, so a bot stays.
+        let jid = format!("{user}@{}", self.site.domain);
+        let password = self.secrets.password();
+        self.admin.add_user(&jid, password.expose()).await?;
+        let mut joined: Vec<&String> = Vec::new();
+        let filled = async {
+            for room in &rooms {
+                self.admin.ensure_room(room).await?;
+                joined.push(room);
+                for member in std::iter::once(&jid).chain(org) {
+                    self.admin
+                        .set_affiliation(room, member, Affiliation::Member)
+                        .await?;
+                }
+            }
+            Ok(())
+        };
+        if let Err(cause) = filled.await {
+            // `bot-<name>` is reused, so no member entry may outlive a failed run. The org entries stay: they belong everywhere.
+            let mut cleanup = Ok(());
+            for room in joined {
+                if let Err(e) = self
+                    .admin
+                    .set_affiliation(room, &jid, Affiliation::None)
+                    .await
+                {
+                    cleanup = cleanup.and(Err(e));
+                }
+            }
+            let deleted = self.admin.delete_user(&jid).await;
+            return Err(undo(cause, cleanup.and(deleted)));
+        }
+        Ok(Bot {
+            jid,
+            password,
+            rooms,
+        })
     }
 
     /// Make `members` members of each group's room.
@@ -121,8 +192,14 @@ impl<A: Admin, S: Secrets> Provisioner<A, S> {
         groups: &[&str],
         members: &[String],
     ) -> Result<(), ProvisionError> {
-        let _ = (groups, members);
-        self.todo()
+        for room in rooms_for(groups, &self.site.muc)? {
+            for member in members {
+                self.admin
+                    .set_affiliation(&room, member, Affiliation::Member)
+                    .await?;
+            }
+        }
+        Ok(())
     }
 
     /// Make the room exist.
@@ -131,8 +208,9 @@ impl<A: Admin, S: Secrets> Provisioner<A, S> {
         name: &str,
         allow_org: bool,
     ) -> Result<RoomCreated, ProvisionError> {
-        let _ = (name, allow_org);
-        self.todo()
+        let room = room_jid(name, &self.site.muc, allow_org)?;
+        let created = self.admin.ensure_room(&room).await?;
+        Ok(RoomCreated { room, created })
     }
 
     /// Add an agent account to a room or remove it. Org humans, the admin and look-alikes are refused.
@@ -140,17 +218,30 @@ impl<A: Admin, S: Secrets> Provisioner<A, S> {
         &self,
         name: &str,
         jid: &str,
-        affiliation: crate::admin::Affiliation,
+        affiliation: Affiliation,
         allow_org: bool,
     ) -> Result<(), ProvisionError> {
-        let _ = (name, jid, affiliation, allow_org);
-        self.todo()
+        let room = room_jid(name, &self.site.muc, allow_org)?;
+        assign_target(&self.site.domain, jid)?;
+        Ok(self.admin.set_affiliation(&room, jid, affiliation).await?)
     }
 
     /// Remove `jid` from the rooms of `groups`, then delete the account.
     pub async fn delete(&self, jid: &str, groups: &[&str]) -> Result<(), ProvisionError> {
-        let _ = (jid, groups);
-        self.todo()
+        for room in rooms_for(groups, &self.site.muc)? {
+            self.admin
+                .set_affiliation(&room, jid, Affiliation::None)
+                .await?;
+        }
+        Ok(self.admin.delete_user(jid).await?)
+    }
+}
+
+/// The error of a failed run, or both errors when the cleanup failed too.
+fn undo(cause: AdminError, cleanup: Result<(), AdminError>) -> ProvisionError {
+    match cleanup {
+        Ok(()) => ProvisionError::Admin(cause),
+        Err(cleanup) => ProvisionError::Incomplete { cause, cleanup },
     }
 }
 

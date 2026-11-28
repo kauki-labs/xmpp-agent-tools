@@ -34,7 +34,6 @@ pub enum Invalid {
     AssignTarget(String),
     Domain,
     Jid,
-    NotImplemented,
 }
 
 impl fmt::Display for Invalid {
@@ -60,7 +59,6 @@ impl fmt::Display for Invalid {
             ),
             Self::Domain => f.write_str("domain must be a plain host name"),
             Self::Jid => f.write_str("jid must be a bare jid"),
-            Self::NotImplemented => f.write_str("not implemented"),
         }
     }
 }
