@@ -11,6 +11,7 @@ queue (`merge_group`). **`Merge gate` is the only required check.** A ruleset re
 | `scrub` | always | Flake check `scrub` (`ci/scrub.py`): no internal hostnames, private addresses, home paths or personal names in this public repo. |
 | `workflows` | `.github/` changed | Flake check `workflows`: `actionlint` and `zizmor` (offline) on the workflow files. |
 | `rust` | Rust changed | Flake checks `fmt`, `clippy` and `test`. |
+| `prosody` | Rust changed | Flake check `prosody`: `crates/xmpp-agent-xmpp/tests/prosody.rs` against a real Prosody from nixpkgs (`XAT_TEST_PROSODY_BIN`). |
 | `Merge gate` | always, after the others | Green only if every job above is `success` or `skipped`. |
 
 ## Which jobs a change runs
