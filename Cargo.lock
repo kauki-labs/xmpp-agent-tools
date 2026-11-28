@@ -1439,6 +1439,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "xmpp-agent-approvals"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "xmpp-agent-common",
+]
+
+[[package]]
 name = "xmpp-agent-client"
 version = "0.1.0"
 
