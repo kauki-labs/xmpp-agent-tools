@@ -39,19 +39,21 @@ refused. The password comes from `XAT_PASSWORD`, or from the file named by `pass
 - A message from a JID that is not allowed is ignored and logged. From an allowed JID it goes through the router: a prompt goes to
   the agent, `/stop` cancels the turn, `/new` starts a fresh session, `/status` and `/help` answer locally, a command the agent lists
   goes to it as text, anything else gets a one-line reply.
-- The agent's text arrives as one message per turn, split at 3000 characters on a line boundary, plus one redacted line per tool call.
-  Tool output and thoughts are never sent. A typing indication runs while the agent works.
+- The agent's text arrives as one message per turn, split at 3000 characters on a line boundary, plus one line per tool call. The line is the tool's title, redacted and cut; the tool's input is not
+  shown, except for the Claude Code tool names (`Bash`, `Write`...), whose input is described without file content.
+  Tool output and thoughts are never sent. The output of a turn goes to the human who sent that prompt, also when two allowed humans
+  queue prompts. A typing indication runs while the agent works.
 - A permission request goes to the approvers with numbered options. Only an approver's real bare JID answers; the broker's grammar
   also takes plain "yes", "ok" or "no" from an approver while a request waits. `/stop` cancels a waiting request and answers the agent
-  "cancelled". A timeout denies it, and
+  "cancelled", and so does a request that arrives after the `/stop` while the turn is still ending. A timeout denies it, and
   a queued prompt tells the agent the step is blocked on a human so it can do independent work (docs/experiments.md E15). Answer 4 with a
-  note passes the note to the agent.
+  note passes the note to the agent only when the approver is also in `allowed`.
 - Answer 2 ("allow this exact call again") behaves as allow once, and the chat says so: the ACP permission event carries no raw input,
   so the loop cannot tell that a later call is the same one. The loop answers "allow once" only; an agent that offers no such option
   gets "cancelled".
 - The agent runs under `env -u XAT_PASSWORD -u XAT_PASSWORD_FILE`, so it does not inherit the account password. It does inherit the rest
   of the environment.
-- A dead agent is reported once, with the end of its error output (redacted and cut); prompts are ignored until `/new`. A reconnect of
+- A dead agent is reported once, with the end of its error output (redacted and cut); each allowed human who prompts it is told once that it is not running; prompts wait for `/new`. A reconnect of
   the XMPP layer is silent. A turn that ends in an error is reported as such.
 - The operational log is one JSON object per line: starts, stops, approvals asked and decided, errors. It holds no message body and
   no secret.

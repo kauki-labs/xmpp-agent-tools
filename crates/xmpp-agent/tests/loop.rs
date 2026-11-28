@@ -540,7 +540,8 @@ async fn the_output_of_a_turn_should_go_to_the_human_who_sent_its_prompt() {
     s.allowed = vec![ALICE.to_owned(), CAROL.to_owned()];
     let rig = Rig::start(s).await;
     rig.say(ALICE, "slow").await;
-    rig.chat.wait_for(ALICE, "chunk1").await;
+    // The text of a turn is sent when it ends, so give the slow turn time to start before the next prompt queues behind it.
+    tokio::time::sleep(Duration::from_millis(200)).await;
     rig.say(CAROL, "hello").await;
     rig.say(ALICE, "/stop").await;
     rig.chat.wait_for(ALICE, "Stopped.").await;

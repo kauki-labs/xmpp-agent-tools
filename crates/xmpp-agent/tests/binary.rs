@@ -96,11 +96,17 @@ fn check_config_should_exit_two_when_the_config_file_does_not_exist() {
 #[test]
 fn check_config_should_exit_two_when_the_config_is_broken_and_not_echo_a_password_key() {
     let path = write_config("broken", &format!("{GOOD}password = \"hunter2-value\"\n"));
+    // A full valid environment, so the key in the file is the only thing wrong.
     let out = run(
         &["--config", path.to_str().expect("utf8"), "--check-config"],
-        &[],
+        &[("XAT_PASSWORD", "pw")],
     );
     assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).contains("not valid TOML for these keys (line 3)"),
+        "{}",
+        text(&out.stderr)
+    );
     assert!(
         !text(&out.stderr).contains("hunter2-value"),
         "{}",
@@ -120,8 +126,19 @@ fn the_binary_should_take_everything_from_the_environment_when_there_is_no_file(
 
 #[test]
 fn the_binary_should_refuse_a_password_flag() {
-    let out = run(&["--password", "x", "--check-config"], &[]);
+    // A full valid environment, so the flag is the only thing wrong.
+    let env = [
+        ("XAT_JID", "agent@chat.example.org"),
+        ("XAT_PASSWORD", "pw"),
+        ("XAT_ALLOWED", "alice@chat.example.org"),
+    ];
+    let out = run(&["--password", "x", "--check-config"], &env);
     assert_eq!(out.status.code(), Some(2), "clap's own usage error");
+    assert!(
+        text(&out.stderr).contains("--password"),
+        "{}",
+        text(&out.stderr)
+    );
 }
 
 #[test]

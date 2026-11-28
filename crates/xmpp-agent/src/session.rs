@@ -4,7 +4,7 @@
 //! for approval timeouts. The loop fails closed: an unknown sender is ignored, an approval that nobody answers is denied, and a dead
 //! agent gets no more prompts until `/new`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -79,13 +79,14 @@ pub struct Session<C, L> {
     agent: Option<AcpSession>,
     agent_events: Option<mpsc::Receiver<AgentEvent>>,
     harness_commands: Vec<String>,
-    /// Bare JID of the human who sent the last prompt; the agent's output goes to them.
-    reply_to: Option<String>,
+    /// Bare JIDs of the humans whose prompts have a turn that has not ended, oldest first. The agent works one turn at a time, so
+    /// the front owns the output now.
+    turns: VecDeque<String>,
     turn_text: String,
-    /// Prompts sent whose turn has not ended.
-    turns_open: usize,
-    /// Set once the human was told the agent is gone; cleared by `/new`.
-    told_dead: bool,
+    /// `/stop` was sent and the turn has not ended: a permission request that comes now is answered "cancelled".
+    stopped: bool,
+    /// Humans who were told the agent is gone; cleared by `/new`.
+    told_dead: HashSet<String>,
     waiting: HashMap<String, Waiting>,
 }
 
@@ -133,10 +134,10 @@ impl<C: Chat, L: Log> Session<C, L> {
             agent: None,
             agent_events: None,
             harness_commands: Vec::new(),
-            reply_to: None,
+            turns: VecDeque::new(),
             turn_text: String::new(),
-            turns_open: 0,
-            told_dead: false,
+            stopped: false,
+            told_dead: HashSet::new(),
             waiting: HashMap::new(),
         }
     }
@@ -168,7 +169,7 @@ impl<C: Chat, L: Log> Session<C, L> {
                 _ = tick.tick() => {
                     let due = self.broker().tick();
                     for decision in due {
-                        self.apply(decision).await;
+                        self.apply(decision, None).await;
                     }
                 }
             }
@@ -204,7 +205,7 @@ impl<C: Chat, L: Log> Session<C, L> {
         });
         self.agent = Some(agent);
         self.agent_events = Some(events);
-        self.told_dead = false;
+        self.told_dead.clear();
         self.harness_commands.clear();
         self.await_commands().await;
         Ok(())
@@ -280,7 +281,7 @@ impl<C: Chat, L: Log> Session<C, L> {
                     self.say(&sender, &honest_approval_text(&notice)).await;
                 }
                 if let Some(decision) = reply.decision {
-                    self.apply(decision).await;
+                    self.apply(decision, Some(&sender)).await;
                 }
                 return;
             }
@@ -320,7 +321,8 @@ impl<C: Chat, L: Log> Session<C, L> {
         match command.name.as_str() {
             "new" => self.new_session(sender).await,
             "stop" => match self.agent.clone() {
-                Some(agent) if self.turns_open > 0 => {
+                Some(agent) if !self.turns.is_empty() => {
+                    self.stopped = true;
                     if let Err(error) = agent.cancel().await {
                         self.log.record(&LogEvent::Error {
                             what: format!("cancel failed: {error}"),
@@ -334,7 +336,7 @@ impl<C: Chat, L: Log> Session<C, L> {
             "status" => {
                 let text = status_text(
                     self.agent.is_some(),
-                    self.turns_open > 0,
+                    !self.turns.is_empty(),
                     self.agent.as_ref().map(AcpSession::session_id),
                     self.broker().pending(None).len(),
                 );
@@ -356,13 +358,20 @@ impl<C: Chat, L: Log> Session<C, L> {
     /// Send a prompt to the agent. A dead agent gets none: the human was told once and must send `/new`.
     async fn prompt(&mut self, sender: &str, text: &str) {
         let Some(agent) = self.agent.clone() else {
+            if !self.told_dead.contains(sender) {
+                self.say(
+                    sender,
+                    "The agent is not running. Send /new to start a new session.",
+                )
+                .await;
+                self.told_dead.insert(sender.to_owned());
+            }
             return;
         };
-        self.reply_to = Some(sender.to_owned());
-        self.turns_open += 1;
+        self.turns.push_back(sender.to_owned());
         self.typing(sender, "composing").await;
         if let Err(error) = agent.prompt(text).await {
-            self.turns_open = self.turns_open.saturating_sub(1);
+            self.turns.pop_back();
             match error {
                 AcpError::Exited => self.agent_gone("the agent has exited".to_owned()).await,
                 other => self.log.record(&LogEvent::Error {
@@ -379,8 +388,8 @@ impl<C: Chat, L: Log> Session<C, L> {
         }
         self.agent_events = None;
         self.turn_text.clear();
-        self.turns_open = 0;
-        self.reply_to = Some(sender.to_owned());
+        self.turns.clear();
+        self.stopped = false;
         match self.spawn_agent().await {
             Ok(()) => self.say(sender, "New session started.").await,
             Err(error) => {
@@ -388,12 +397,12 @@ impl<C: Chat, L: Log> Session<C, L> {
                 self.log.record(&LogEvent::Error {
                     what: format!("agent did not start: {text}"),
                 });
-                self.told_dead = true;
                 self.say(
                     sender,
                     &format!("The agent did not start: {text}. Send /new to try again."),
                 )
                 .await;
+                self.told_dead.insert(sender.to_owned());
             }
         }
     }
@@ -440,7 +449,7 @@ impl<C: Chat, L: Log> Session<C, L> {
             Some(AgentEvent::ToolCall {
                 title, raw_input, ..
             }) => {
-                if let Some(to) = self.reply_to.clone() {
+                if let Some(to) = self.turns.front().cloned() {
                     self.say(&to, &tool_line(&title, &raw_input)).await;
                 }
             }
@@ -451,14 +460,15 @@ impl<C: Chat, L: Log> Session<C, L> {
                 options,
             }) => self.on_permission(request_id, tool, options).await,
             Some(AgentEvent::Done { stop_reason }) => {
-                self.turns_open = self.turns_open.saturating_sub(1);
+                let owner = self.turns.pop_front();
+                self.stopped = false;
                 let text = std::mem::take(&mut self.turn_text);
-                if let Some(to) = self.reply_to.clone() {
+                if let Some(to) = owner {
                     for message in turn_messages(&text, &stop_reason) {
                         self.say(&to, &message).await;
                     }
                     // Typing goes on while a queued prompt still has a turn open.
-                    if self.turns_open == 0 {
+                    if self.turns.is_empty() {
                         self.typing(&to, "active").await;
                     }
                 }
@@ -468,6 +478,11 @@ impl<C: Chat, L: Log> Session<C, L> {
     }
 
     async fn on_permission(&mut self, acp_id: u64, tool: String, options: Vec<PermOption>) {
+        if self.stopped {
+            // The human stopped the turn: nobody is asked about a call the stop already cancelled.
+            self.answer_agent(acp_id, None).await;
+            return;
+        }
         let tool = display_tool(&tool);
         // The event carries no raw input, so the broker sees an empty one.
         let submitted = self
@@ -493,7 +508,7 @@ impl<C: Chat, L: Log> Session<C, L> {
                     options,
                 },
             );
-            self.apply(decision).await;
+            self.apply(decision, None).await;
             return;
         }
         let (Some(request), Some(text)) = (submitted.request, submitted.text) else {
@@ -530,7 +545,8 @@ impl<C: Chat, L: Log> Session<C, L> {
     }
 
     /// Turn a broker decision into the agent's answer, and tell the agent why when it was denied for a reason.
-    async fn apply(&mut self, decision: Decision) {
+    /// `by` is the approver whose answer made the decision; none for a timeout or a remembered answer.
+    async fn apply(&mut self, decision: Decision, by: Option<&str>) {
         let Some(waiting) = self.waiting.remove(&decision.request.request_id) else {
             return;
         };
@@ -552,12 +568,21 @@ impl<C: Chat, L: Log> Session<C, L> {
                 }
                 Some(blocked_prompt(&waiting.tool))
             }
-            ApprovalReason::Denied if decision.message != DENY_MESSAGE => {
+            // The note reaches the agent only from a human who may talk to it; an approver who may not is not a way in.
+            ApprovalReason::Denied
+                if decision.message != DENY_MESSAGE
+                    && by.is_some_and(|by| self.settings.allowed.iter().any(|a| a == by)) =>
+            {
                 Some(denied_prompt(&waiting.tool, &decision.message))
             }
             _ => None,
         };
-        if let (Some(text), Some(to)) = (follow_up, self.reply_to.clone()) {
+        let owner = self
+            .turns
+            .front()
+            .cloned()
+            .or_else(|| by.map(str::to_owned));
+        if let (Some(text), Some(to)) = (follow_up, owner) {
             self.prompt(&to, &text).await;
         }
     }
@@ -568,25 +593,27 @@ impl<C: Chat, L: Log> Session<C, L> {
         self.agent_events = None;
         self.close_approvals();
         self.turn_text.clear();
-        self.turns_open = 0;
+        let owner = self.turns.front().cloned();
+        self.turns.clear();
+        self.stopped = false;
         self.log.record(&LogEvent::AgentExited {
             reason: reason.clone(),
         });
-        if self.told_dead {
-            return;
-        }
-        self.told_dead = true;
         let text = format!(
             "The agent stopped ({}). Send /new to start a new session.",
             clean(&reason)
         );
-        let targets = match self.reply_to.clone() {
+        let targets = match owner {
             Some(to) => vec![to],
             None => self.settings.allowed.clone(),
         };
         for to in targets {
+            if self.told_dead.contains(&to) {
+                continue;
+            }
             self.typing(&to, "active").await;
             self.say(&to, &text).await;
+            self.told_dead.insert(to);
         }
     }
 }

@@ -17,8 +17,27 @@ pub const TURN_ERROR_MAX_CHARS: usize = 200;
 pub const HELP: &str = "Commands: /new starts a fresh session, /stop cancels the turn, /status shows the state, /help shows this. Other /commands go to the agent when it has them.";
 
 /// One short line for a tool call: the redacted description, never the tool's output.
+///
+/// Only a Claude Code tool name (`Bash`, `Write`...) gets its input described. An ACP title ("Run ls", "Write /home/u/a.txt") is
+/// shown as the title alone: for any other tool the input has no known safe fields, so none of its values are printed.
 pub fn tool_line(title: &str, raw_input: &Value) -> String {
-    let described = describe_tool(title, raw_input, TOOL_LINE_MAX_CHARS);
+    const KNOWN: [&str; 10] = [
+        "Bash",
+        "Write",
+        "Edit",
+        "MultiEdit",
+        "NotebookEdit",
+        "Read",
+        "Glob",
+        "Grep",
+        "WebFetch",
+        "WebSearch",
+    ];
+    let described = if KNOWN.contains(&title) {
+        describe_tool(title, raw_input, TOOL_LINE_MAX_CHARS)
+    } else {
+        redact(title).chars().take(TOOL_LINE_MAX_CHARS).collect()
+    };
     format!("tool: {}", described.replace(['\n', '\r'], " "))
 }
 
