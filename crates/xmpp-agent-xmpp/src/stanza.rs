@@ -325,7 +325,10 @@ impl Parser {
         let Some(from) = &p.from else {
             return Vec::new();
         };
-        if let Some(nick) = from.resource() {
+        // only a room we joined vouches for its occupants' real JIDs: anyone else could claim one
+        if let Some(nick) = from.resource()
+            && self.nicks.contains_key(&from.to_bare().to_string())
+        {
             let key = (from.to_bare().to_string(), nick.to_string());
             let real = p
                 .payloads
@@ -359,9 +362,11 @@ impl Parser {
         };
         let from_str = from.to_string();
         let room_nick = if m.type_ == MessageType::Groupchat {
+            let room = from.to_bare().to_string();
             match from.resource() {
-                Some(nick) => Some((from.to_bare().to_string(), nick.to_string())),
-                None => return Vec::new(), // the room itself: a subject or a notice
+                // anyone can send a message of type groupchat: only one from a room we joined is a room message
+                Some(nick) if self.nicks.contains_key(&room) => Some((room, nick.to_string())),
+                _ => return Vec::new(), // the room itself (a subject or a notice), or not a room of ours
             }
         } else {
             None

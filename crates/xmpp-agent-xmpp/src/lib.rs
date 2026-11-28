@@ -22,7 +22,8 @@ pub enum Event {
         body: String,
         replaces: Option<String>,
     },
-    /// A room message. `real_jid` is known only when the room shows real JIDs and the sender's presence was seen.
+    /// A message from a room joined with [`XmppClient::join_room`]. `room` is the room's bare JID as the server sends it
+    /// (casefolded). `real_jid` is known only when the room shows real JIDs and the sender's presence was seen.
     Groupchat {
         room: String,
         nick: String,
