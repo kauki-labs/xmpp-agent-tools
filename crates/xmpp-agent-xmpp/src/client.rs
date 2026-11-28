@@ -365,7 +365,7 @@ impl Actor {
     async fn run(
         mut self,
         mut cmds: mpsc::Receiver<Cmd>,
-        mut fatal: mpsc::UnboundedReceiver<tokio_xmpp::Error>,
+        mut fatal: mpsc::UnboundedReceiver<Error>,
     ) {
         let mut done = None;
         loop {
@@ -376,7 +376,6 @@ impl Actor {
                     Some(cmd) => self.command(cmd).await,
                 },
                 Some(err) = fatal.recv() => {
-                    let err = Error::Auth(err.to_string());
                     match self.ready.take() {
                         Some(ready) => { let _ = ready.send(Err(err)); }
                         None => self.emit(Event::Disconnected(err.to_string())).await,

@@ -18,6 +18,7 @@ tokio-xmpp = { version = "6.0.0", default-features = false, features = ["direct-
 xmpp-parsers = "0.23.0"
 sasl = "0.5"
 getrandom = "0.4"
+log = "0.4"
 clap = { version = "4", features = ["derive"] }
 rmcp = { version = "3.12", features = ["server", "transport-io"] }
 tiny_http = "0.12"
