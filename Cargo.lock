@@ -2837,6 +2837,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "xmpp-agent-provision"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "rstest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "xmpp-agent-rooms"
 version = "0.1.0"
 dependencies = [
