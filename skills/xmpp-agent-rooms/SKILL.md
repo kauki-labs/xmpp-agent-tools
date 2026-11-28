@@ -9,8 +9,8 @@ Only higher entities have this tool. It calls a rights service; it holds no XMPP
 
 ## Before you use it
 
-- Run it only when `XAT_CAPABILITIES` contains `rooms`. Without it the CLI refuses and the MCP server lists no tools.
-- `XAT_RIGHTS_URL` and `XAT_RIGHTS_TOKEN` must be set. Never print, log or paste the token.
+- Run it only when `XAT_CAPABILITIES` contains `rooms`. The `--capabilities` flag wins over the variable. Without it the CLI refuses and the MCP server lists no tools. This is a courtesy check: the rights service is the real gate and refuses a caller without the right.
+- `XAT_RIGHTS_URL` (`https://`) and `XAT_RIGHTS_TOKEN` must be set. Never print, log or paste the token.
 
 ## CLI
 

@@ -106,9 +106,13 @@ fn service_text(body: &str) -> String {
     }
 }
 
-/// Remove secrets from text of an outside origin, then cut it to [`ERROR_TEXT_MAX_CHARS`].
+/// Remove secrets and control characters (a forged line, a terminal escape) from text of an outside origin, then cut it to [`ERROR_TEXT_MAX_CHARS`].
 pub fn sanitize(text: &str) -> String {
-    redact(text).chars().take(ERROR_TEXT_MAX_CHARS).collect()
+    redact(text)
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(ERROR_TEXT_MAX_CHARS)
+        .collect()
 }
 
 #[cfg(test)]
