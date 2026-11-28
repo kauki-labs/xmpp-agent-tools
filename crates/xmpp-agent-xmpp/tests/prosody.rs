@@ -441,14 +441,19 @@ async fn against_a_real_prosody() {
     })
     .await;
     server.start();
-    expect(&mut alice_rx, 90, "alice reconnected", |e| {
-        matches!(e, Event::Reconnected).then_some(())
+    // the server lost every session: both bind anew
+    let resumed = expect(&mut alice_rx, 90, "alice reconnected", |e| match e {
+        Event::Reconnected { resumed } => Some(*resumed),
+        _ => None,
     })
     .await;
-    expect(&mut bob_rx, 90, "bob reconnected", |e| {
-        matches!(e, Event::Reconnected).then_some(())
+    assert!(!resumed, "alice resumed a session the server no longer has");
+    let resumed = expect(&mut bob_rx, 90, "bob reconnected", |e| match e {
+        Event::Reconnected { resumed } => Some(*resumed),
+        _ => None,
     })
     .await;
+    assert!(!resumed, "bob resumed a session the server no longer has");
     alice
         .send_chat("bob@localhost", "after the restart")
         .await
@@ -528,10 +533,12 @@ async fn a_dropped_connection_resumes_the_session() {
         matches!(e, Event::Reconnecting).then_some(())
     })
     .await;
-    expect(&mut alice_rx, 60, "reconnected", |e| {
-        matches!(e, Event::Reconnected).then_some(())
+    let resumed = expect(&mut alice_rx, 60, "reconnected", |e| match e {
+        Event::Reconnected { resumed } => Some(*resumed),
+        _ => None,
     })
     .await;
+    assert!(resumed, "a fresh session, not a resumption");
     expect(&mut alice_rx, 10, "the message sent during the drop", |e| {
         matches!(e, Event::Chat { body, .. } if body == "while you were away").then_some(())
     })

@@ -45,8 +45,9 @@ pub enum Event {
     Presence { from: String, available: bool },
     /// The connection dropped and the client is trying again.
     Reconnecting,
-    /// A new session is up after a drop; rooms were joined again.
-    Reconnected,
+    /// The connection is back after a drop. `resumed` is true when the server kept the session (XEP-0198): nothing was
+    /// lost and the rooms are still joined. Otherwise this is a new session and the rooms were joined again.
+    Reconnected { resumed: bool },
     /// The session ended for good.
     Disconnected(String),
 }
