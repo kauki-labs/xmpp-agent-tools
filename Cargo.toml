@@ -10,6 +10,12 @@ publish = false
 
 [workspace.dependencies]
 regex = "1"
-serde = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+clap = { version = "4", features = ["derive"] }
+rmcp = { version = "3.12", features = ["server", "transport-io"] }
+tiny_http = "0.12"
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "process", "rt", "rt-multi-thread", "sync", "time"] }
+toml = "0.9"
+ureq = "3"
+rstest = { version = "0.29", default-features = false }
