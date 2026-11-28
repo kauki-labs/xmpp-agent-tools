@@ -127,15 +127,24 @@ impl Server {
         let dir = std::env::temp_dir().join(format!("xat-agent-prosody-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("data")).expect("dir");
-        make_pki(&dir);
-        let c2s = free_port();
-        fs::write(dir.join("prosody.cfg.lua"), prosody_config(&dir, c2s)).expect("write");
-        Self {
+        // The guard exists before anything can fail, so a failed `openssl` still removes the directory.
+        let server = Self {
             bin,
             dir,
             child: None,
-            c2s,
-        }
+            c2s: free_port(),
+        };
+        make_pki(&server.dir);
+        server.write_config();
+        server
+    }
+
+    fn write_config(&self) {
+        fs::write(
+            self.dir.join("prosody.cfg.lua"),
+            prosody_config(&self.dir, self.c2s),
+        )
+        .expect("write");
     }
 
     fn ctl(&self, args: &[&str]) {
@@ -145,7 +154,26 @@ impl Server {
             .env("PROSODY_CONFIG", self.dir.join("prosody.cfg.lua")));
     }
 
-    fn start(&mut self) {
+    /// Start Prosody. The first start may pick another port when a different process took the one `free_port` returned; a restart
+    /// keeps its port, because the binary under test knows it.
+    fn start(&mut self, may_change_port: bool) {
+        for attempt in 0..3 {
+            if self.try_start() {
+                return;
+            }
+            assert!(
+                may_change_port && attempt < 2,
+                "prosody did not start and listen on port {}",
+                self.c2s
+            );
+            self.stop();
+            self.c2s = free_port();
+            self.write_config();
+        }
+    }
+
+    /// True when Prosody itself listens: its process is alive when the port accepts and still alive a moment later.
+    fn try_start(&mut self) -> bool {
         let child = Command::new(&self.bin)
             .arg("-F")
             .env("PROSODY_CONFIG", self.dir.join("prosody.cfg.lua"))
@@ -155,10 +183,22 @@ impl Server {
             .expect("start prosody");
         self.child = Some(child);
         let deadline = Instant::now() + Duration::from_secs(30);
-        while TcpStream::connect(("127.0.0.1", self.c2s)).is_err() {
-            assert!(Instant::now() < deadline, "prosody did not listen in time");
+        let alive = |s: &mut Self| {
+            s.child
+                .as_mut()
+                .is_some_and(|c| c.try_wait().is_ok_and(|status| status.is_none()))
+        };
+        while Instant::now() < deadline {
+            if !alive(self) {
+                return false;
+            }
+            if TcpStream::connect(("127.0.0.1", self.c2s)).is_ok() {
+                std::thread::sleep(Duration::from_millis(300));
+                return alive(self);
+            }
             std::thread::sleep(Duration::from_millis(100));
         }
+        false
     }
 
     fn stop(&mut self) {
@@ -201,7 +241,7 @@ impl Agent {
             format!(
                 "jid = \"{AGENT_JID}\"\nserver_host = \"localhost\"\nserver_port = {}\nagent_command = \"{FAKE_AGENT}\"\ncwd = \"{}\"\nallowed = [\"alice@localhost\"]\napproval_timeout_secs = 60\nlog_path = \"{}\"\n",
                 server.c2s,
-                std::env::temp_dir().display(),
+                dir.display(),
                 dir.join("ops.jsonl").display(),
             ),
         )
@@ -328,7 +368,8 @@ async fn agent_messages_within(rx: &mut Receiver<Event>, secs: u64) -> Vec<Strin
 
 /// Ask `/status` until the binary answers: it needs a moment after a start and after a server restart.
 async fn wait_until_ready(human: &XmppClient, rx: &mut Receiver<Event>, what: &str) {
-    for _ in 0..30 {
+    // 45 rounds of 2 s: the xmpp crate's own test allows 90 s per client after a restart.
+    for _ in 0..45 {
         let _ = human.send_chat(AGENT_JID, "/status").await;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         while let Ok(Some(event)) = timeout(
@@ -352,14 +393,16 @@ fn pass(name: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn xmpp_agent_against_a_real_prosody() {
     let Some(bin) = std::env::var_os("XAT_TEST_PROSODY_BIN") else {
-        eprintln!("skipped: XAT_TEST_PROSODY_BIN is not set");
+        eprintln!(
+            "SKIPPED xmpp_agent_against_a_real_prosody: XAT_TEST_PROSODY_BIN is not set, nothing was tested"
+        );
         return;
     };
     let mut server = Server::new(PathBuf::from(bin));
     for user in ["agent", "alice", "bob"] {
         server.ctl(&["register", user, "localhost", &format!("pw-{user}")]);
     }
-    server.start();
+    server.start(true);
     // The throwaway CA is the only trust root this process needs; no system store is touched.
     unsafe { std::env::set_var("SSL_CERT_FILE", server.dir.join("ca.pem")) };
     let mut agent = Agent::start(&server);
@@ -427,14 +470,15 @@ async fn xmpp_agent_against_a_real_prosody() {
     messages_until(&mut alice_rx, 20, "stopped", |b| b == "Stopped.").await;
     pass("/stop cancels the turn mid-turn");
 
-    // A server restart with stream management on: the binary reconnects and a new prompt still works.
+    // A server restart. Prosody is killed, so its session state is gone and both clients log in afresh: this checks the reconnect,
+    // not stream resumption. A new prompt still works.
     server.stop();
     expect(&mut alice_rx, 30, "alice sees the drop", |e| {
         matches!(e, Event::Reconnecting).then_some(())
     })
     .await;
-    server.start();
-    expect(&mut alice_rx, 60, "alice reconnects", |e| {
+    server.start(false);
+    expect(&mut alice_rx, 90, "alice reconnects", |e| {
         matches!(e, Event::Reconnected).then_some(())
     })
     .await;
@@ -467,7 +511,10 @@ async fn xmpp_agent_against_a_real_prosody() {
     assert!(
         !ops.contains("pw-agent")
             && !ops.contains("allowed:allow")
-            && !ops.contains("rejected:reject"),
+            && !ops.contains("rejected:reject")
+            && !ops.contains("hello")
+            && !ops.contains("/new")
+            && !ops.contains("chunk1"),
         "{ops}"
     );
     pass("SIGTERM stops the binary with exit 0 and the operational log is complete");

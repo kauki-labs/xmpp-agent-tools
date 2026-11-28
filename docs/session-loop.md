@@ -68,8 +68,10 @@ scripted fake agent of the ACP crate, and a second XMPP client as the human. It 
 XAT_TEST_PROSODY_BIN=/path/to/prosody cargo test -p xmpp-agent --test prosody -- --nocapture
 ```
 
+Without the variable the test prints a `SKIPPED` line and tests nothing.
+
 One test runs every step: the binary starts and answers `/status`; a prompt gets its answer and a tool line; a permission is approved
-with 1 and another denied with 3; a stranger gets no reply; `/stop` cancels a turn; after a Prosody restart (stream management on) a
-new prompt still works; SIGTERM stops the binary with exit 0 and the operational log is complete. The XMPP crate's test uses the same
+with 1 and another denied with 3; a stranger gets no reply; `/stop` cancels a turn; after a Prosody restart (the server is killed, so
+both sides log in afresh; stream resumption is not tested) a new prompt still works; SIGTERM stops the binary with exit 0 and the operational log is complete. The XMPP crate's test uses the same
 server setup. On macOS nixpkgs marks `prosody` as unsupported; see the comment at the top of the infra repo's
 `scripts/prosody-dmrecord-test.sh` for the build flags.
