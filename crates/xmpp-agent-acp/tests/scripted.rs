@@ -418,7 +418,13 @@ async fn shutdown_also_stops_the_processes_the_agent_started() {
         first_turn(&mut rx).await,
         vec![AgentEvent::Text("started".into()), done("end_turn")]
     );
-    sleep(Duration::from_millis(300)).await;
+    // A loaded builder may start the grandchild late: wait for its first beat.
+    for _ in 0..100 {
+        if lines_in(&beat) > 0 {
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
     assert!(lines_in(&beat) > 0, "the grandchild does not run");
     s.shutdown().await;
     until_exited(&mut rx, Duration::from_secs(5)).await;
