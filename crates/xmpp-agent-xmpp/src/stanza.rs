@@ -920,6 +920,23 @@ mod tests {
     // ---- iq from the server ----
 
     #[test]
+    fn iq_reply_should_answer_without_to_when_the_request_has_no_from() {
+        // no `from` means our own account (RFC 6120 8.1.2.1); a request still gets an answer (8.2.3)
+        let ping =
+            iq("<iq xmlns='jabber:client' type='get' id='p2'><ping xmlns='urn:xmpp:ping'/></iq>");
+        assert_eq!(
+            iq_reply(&ping).map(Element::from),
+            Some(el("<iq xmlns='jabber:client' type='result' id='p2'/>"))
+        );
+        let other = iq(
+            "<iq xmlns='jabber:client' type='set' id='x2'><thing xmlns='urn:example:thing'/></iq>",
+        );
+        let reply = iq_reply(&other).map(Element::from);
+        assert_eq!(reply.as_ref().and_then(|r| r.attr("type")), Some("error"));
+        assert_eq!(reply.as_ref().and_then(|r| r.attr("to")), None);
+    }
+
+    #[test]
     fn answers_a_ping_and_refuses_other_requests() {
         let ping = iq(
             "<iq xmlns='jabber:client' type='get' id='p1' from='example.org'><ping xmlns='urn:xmpp:ping'/></iq>",

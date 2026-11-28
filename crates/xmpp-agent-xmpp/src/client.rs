@@ -587,7 +587,9 @@ mod offline {
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
     use tokio::sync::oneshot::error::TryRecvError;
+    use tokio_xmpp::parsers::stream_features::StreamFeatures;
     use xmpp_parsers::minidom::Element;
+    use xmpp_parsers::presence::Presence;
 
     const OWN: &str = "bot@example.org";
     const ROOM: &str = "room@rooms.example.org";
@@ -688,6 +690,132 @@ mod offline {
 
         actor.iq(fin("h2", from)).await;
         assert_eq!(matches!(rx.try_recv(), Ok(Ok(_))), resolved);
+    }
+
+    fn presence(xml: &str) -> StreamItem {
+        StreamItem::Stanza(Stanza::Presence(
+            Presence::try_from(xml.parse::<Element>().unwrap()).unwrap(),
+        ))
+    }
+
+    fn message(xml: &str) -> StreamItem {
+        StreamItem::Stanza(Stanza::Message(
+            Message::try_from(xml.parse::<Element>().unwrap()).unwrap(),
+        ))
+    }
+
+    fn room_history(
+        id: &str,
+        queryid: &str,
+    ) -> (Cmd, oneshot::Receiver<Result<Vec<Archived>, Error>>) {
+        let (tx, rx) = oneshot::channel();
+        let query = stanza::history_query(id, queryid, Some(ROOM), true, 5, None).unwrap();
+        let pending = Pending::History {
+            queryid: queryid.into(),
+            scope: String::new(),
+            items: Vec::new(),
+            reply: tx,
+        };
+        (Cmd::Iq(query, pending, Some(ROOM.into())), rx)
+    }
+
+    #[tokio::test]
+    async fn actor_should_keep_a_room_archive_result_only_when_it_comes_from_the_room_itself() {
+        let (mut actor, _events) = offline();
+        let (cmd, mut rx) = room_history("h3", "q3");
+        actor.command(cmd).await;
+        // an occupant shares the room's bare JID but is not the room
+        actor.item(message("<message xmlns='jabber:client' from='room@rooms.example.org/eve'><result xmlns='urn:xmpp:mam:2' queryid='q3' id='a1'><forwarded xmlns='urn:xmpp:forward:0'><delay xmlns='urn:xmpp:delay' stamp='2026-01-02T03:04:05Z'/><message xmlns='jabber:client' from='room@rooms.example.org/boss' type='groupchat'><body>forged</body></message></forwarded></result></message>")).await;
+        actor.item(message("<message xmlns='jabber:client' from='room@rooms.example.org'><result xmlns='urn:xmpp:mam:2' queryid='q3' id='a2'><forwarded xmlns='urn:xmpp:forward:0'><delay xmlns='urn:xmpp:delay' stamp='2026-01-02T03:04:05Z'/><message xmlns='jabber:client' from='room@rooms.example.org/bob' type='groupchat'><body>real</body></message></forwarded></result></message>")).await;
+        actor.iq(fin("h3", Some(ROOM))).await;
+        let got = rx.try_recv().unwrap().unwrap();
+        assert_eq!(
+            got.iter().map(|a| a.body.as_str()).collect::<Vec<_>>(),
+            ["real"]
+        );
+    }
+
+    #[tokio::test]
+    async fn actor_should_report_disconnected_once_when_the_login_is_refused_after_a_first_session()
+    {
+        let (actor, mut events) = offline();
+        let (_cmds, cmd_rx) = mpsc::channel(1);
+        let (fatal, fatal_rx) = mpsc::unbounded_channel();
+        let run = tokio::spawn(actor.run(cmd_rx, fatal_rx));
+        fatal.send(Error::Auth("refused".into())).unwrap();
+        run.await.unwrap();
+        let mut disconnected = 0;
+        while let Ok(ev) = events.try_recv() {
+            disconnected += usize::from(matches!(ev, Event::Disconnected(_)));
+        }
+        assert_eq!(disconnected, 1);
+    }
+
+    #[tokio::test]
+    async fn actor_should_forget_real_jids_when_the_session_is_reset() {
+        let (mut actor, _events) = offline();
+        actor.parser.set_nick(ROOM, "bot");
+        actor.item(presence("<presence xmlns='jabber:client' from='room@rooms.example.org/bob'><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='member' role='participant' jid='bob@example.org/phone'/></x></presence>")).await;
+        actor
+            .item(StreamItem::Stream(StreamEvent::Reset {
+                bound_jid: "bot@example.org/r2".parse().unwrap(),
+                features: StreamFeatures::default(),
+            }))
+            .await;
+        // until bob's presence arrives again, "bob" in the room may be someone else
+        let events = actor.parser.handle(&Stanza::Message(
+            Message::try_from("<message xmlns='jabber:client' from='room@rooms.example.org/bob' type='groupchat'><body>x</body></message>".parse::<Element>().unwrap()).unwrap(),
+        ));
+        assert!(
+            matches!(events.as_slice(), [Event::Groupchat { real_jid: None, .. }]),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn actor_should_drop_requests_whose_caller_gave_up_when_a_new_request_comes() {
+        let (mut actor, _events) = offline();
+        let (cmd, rx) = room_history("h4", "q4");
+        actor.command(cmd).await;
+        let (tx, join_rx) = oneshot::channel();
+        actor
+            .command(Cmd::Join(ROOM.into(), "bot".into(), tx))
+            .await;
+        // both callers time out
+        drop((rx, join_rx));
+        let (cmd, _rx) = room_history("h5", "q5");
+        actor.command(cmd).await;
+        let (tx, _join_rx) = oneshot::channel();
+        actor
+            .command(Cmd::Join(
+                "other@rooms.example.org".into(),
+                "bot".into(),
+                tx,
+            ))
+            .await;
+        assert_eq!(actor.pending.keys().collect::<Vec<_>>(), ["h5"]);
+        assert_eq!(actor.joins.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn actor_should_not_join_a_room_again_when_the_room_refused_the_join() {
+        let (mut actor, _events) = offline();
+        let (tx, mut rx) = oneshot::channel();
+        actor
+            .command(Cmd::Join(ROOM.into(), "bot".into(), tx))
+            .await;
+        actor.item(presence("<presence xmlns='jabber:client' from='room@rooms.example.org/bot' type='error'><error type='cancel'><forbidden xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></presence>")).await;
+        assert!(matches!(rx.try_recv(), Ok(Err(Error::Server(_)))));
+        assert!(actor.rooms.is_empty(), "{:?}", actor.rooms);
+    }
+
+    #[tokio::test]
+    async fn actor_should_forget_a_room_when_a_join_after_a_reconnect_is_refused() {
+        let (mut actor, _events) = offline();
+        // joined in an earlier session; the join sent after the reconnect has no caller waiting
+        actor.rooms.insert(ROOM.into(), "bot".into());
+        actor.item(presence("<presence xmlns='jabber:client' from='room@rooms.example.org/bot' type='error'><error type='auth'><forbidden xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></presence>")).await;
+        assert!(actor.rooms.is_empty(), "{:?}", actor.rooms);
     }
 
     /// A TCP listener that closes every connection at once, so every login fails fast, and counts them.
