@@ -264,6 +264,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "xmpp-agent-client"
+version = "0.1.0"
+
+[[package]]
 name = "xmpp-agent-common"
 version = "0.1.0"
 dependencies = [
