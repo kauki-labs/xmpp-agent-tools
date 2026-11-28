@@ -29,7 +29,7 @@ test-agent = []
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 toml.workspace = true
 xmpp-agent-acp = { path = "../xmpp-agent-acp" }
 xmpp-agent-approvals = { path = "../xmpp-agent-approvals" }

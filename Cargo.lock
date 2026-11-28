@@ -2856,7 +2856,10 @@ name = "xmpp-agent-xmpp"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "getrandom 0.4.3",
+ "log",
  "reqwest",
+ "rstest",
  "sasl",
  "tokio",
  "tokio-xmpp",

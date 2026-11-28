@@ -16,13 +16,18 @@ pub use client::{Config, XmppClient};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// A one-to-one message. `from` is the full JID; `replaces` is the id of the message this one corrects (XEP-0308).
+    ///
+    /// Anyone can name any id in `replaces`: before applying a correction, check that it comes from the sender of the
+    /// original message (XEP-0308, business rules).
     Chat {
         from: String,
         id: Option<String>,
         body: String,
         replaces: Option<String>,
     },
-    /// A room message. `real_jid` is known only when the room shows real JIDs and the sender's presence was seen.
+    /// A message from a room joined with [`XmppClient::join_room`]. `room` is the room's bare JID as the server sends it
+    /// (casefolded). `real_jid` is known only when the room shows real JIDs and the sender's presence was seen. A
+    /// `replaces` must be checked against the sender of the original, as for [`Event::Chat`].
     Groupchat {
         room: String,
         nick: String,
@@ -44,8 +49,9 @@ pub enum Event {
     Presence { from: String, available: bool },
     /// The connection dropped and the client is trying again.
     Reconnecting,
-    /// A new session is up after a drop; rooms were joined again.
-    Reconnected,
+    /// The connection is back after a drop. `resumed` is true when the server kept the session (XEP-0198): nothing was
+    /// lost and the rooms are still joined. Otherwise this is a new session and the rooms were joined again.
+    Reconnected { resumed: bool },
     /// The session ended for good.
     Disconnected(String),
 }

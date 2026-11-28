@@ -479,7 +479,7 @@ async fn xmpp_agent_against_a_real_prosody() {
     .await;
     server.start(false);
     expect(&mut alice_rx, 90, "alice reconnects", |e| {
-        matches!(e, Event::Reconnected).then_some(())
+        matches!(e, Event::Reconnected { .. }).then_some(())
     })
     .await;
     wait_until_ready(&alice, &mut alice_rx, "after the restart").await;

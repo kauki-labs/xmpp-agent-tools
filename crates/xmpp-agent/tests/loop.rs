@@ -298,7 +298,7 @@ async fn a_rejected_command_should_get_a_one_line_reply() {
 async fn a_reconnect_should_resume_silently() {
     let rig = Rig::start(settings()).await;
     rig.event(Event::Reconnecting).await;
-    rig.event(Event::Reconnected).await;
+    rig.event(Event::Reconnected { resumed: false }).await;
     rig.event(Event::Presence {
         from: ALICE.to_owned(),
         available: true,

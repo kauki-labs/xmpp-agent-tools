@@ -7,7 +7,7 @@ use xmpp_parsers::chatstates::ChatState;
 use xmpp_parsers::data_forms::{DataForm, DataFormType, Field, FieldType};
 use xmpp_parsers::http_upload::SlotRequest;
 use xmpp_parsers::iq::Iq;
-use xmpp_parsers::jid::Jid;
+use xmpp_parsers::jid::{BareJid, Jid};
 use xmpp_parsers::mam::{self, Fin};
 use xmpp_parsers::message::{Id, Lang, Message, MessageType};
 use xmpp_parsers::message_correct::Replace;
@@ -22,6 +22,14 @@ use crate::{Archived, Error, Event};
 
 fn jid(s: &str) -> Result<Jid, Error> {
     s.parse()
+        .map_err(|e| Error::InvalidArgument(format!("{s:?}: {e}")))
+}
+
+/// A bare JID in the form the server sends it back: stringprepped, so the node and domain are casefolded. Room JIDs are
+/// stored and compared in this form.
+pub fn bare(s: &str) -> Result<String, Error> {
+    s.parse::<BareJid>()
+        .map(|j| j.to_string())
         .map_err(|e| Error::InvalidArgument(format!("{s:?}: {e}")))
 }
 
@@ -240,26 +248,21 @@ pub fn mam_fin(iq: &Iq) -> Option<(String, Fin)> {
 
 /// How a room join ended, if `p` is the answer: the room echoes our own presence on success, or sends an error.
 pub fn join_result(p: &Presence, room: &str, nick: &str) -> Option<Result<(), String>> {
-    if p.from.as_ref().map(ToString::to_string) != Some(format!("{room}/{nick}"))
-        && p.from.as_ref().map(|f| f.to_bare().to_string()) != Some(room.to_string())
-    {
+    // compared as parsed JIDs: the server sends them stringprepped
+    let us = jid(&format!("{room}/{nick}")).ok()?;
+    let from = p.from.as_ref()?;
+    if *from != us && from.to_bare() != us.to_bare() {
         return None;
     }
     match p.type_ {
-        PresenceType::Error => Some(Err(format!("{room}: join refused"))),
-        PresenceType::None
-            if p.from
-                .as_ref()
-                .and_then(|f| f.resource())
-                .is_some_and(|r| r.as_str() == nick) =>
-        {
-            Some(Ok(()))
-        }
+        PresenceType::Error => Some(Err(format!("{}: join refused", us.to_bare()))),
+        PresenceType::None if *from == us => Some(Ok(())),
         _ => None,
     }
 }
 
 /// The reply to an iq the server sent us: an empty result to a ping, an error to every other get or set, nothing to a result.
+/// A request without `from` comes from our own account and is answered without `to` (RFC 6120 8.1.2.1, 8.2.3).
 pub fn iq_reply(iq: &Iq) -> Option<Iq> {
     let (from, id, payload) = match iq {
         Iq::Get {
@@ -270,17 +273,26 @@ pub fn iq_reply(iq: &Iq) -> Option<Iq> {
         } => (from, id, payload),
         _ => return None,
     };
-    let to = from.clone()?;
-    if payload.is("ping", "urn:xmpp:ping") {
-        return Some(Iq::empty_result(to, id.clone()));
-    }
-    let error = StanzaError::new(
-        ErrorType::Cancel,
-        DefinedCondition::ServiceUnavailable,
-        "en",
-        "",
-    );
-    Some(Iq::from_error(id.clone(), error).with_to(to))
+    let reply = if payload.is("ping", "urn:xmpp:ping") {
+        Iq::Result {
+            from: None,
+            to: None,
+            id: id.clone(),
+            payload: None,
+        }
+    } else {
+        let error = StanzaError::new(
+            ErrorType::Cancel,
+            DefinedCondition::ServiceUnavailable,
+            "en",
+            "",
+        );
+        Iq::from_error(id.clone(), error)
+    };
+    Some(match from {
+        Some(to) => reply.with_to(to.clone()),
+        None => reply,
+    })
 }
 
 /// Turns incoming stanzas into events and remembers the room state that needs: our nick per room and the real JID per occupant.
@@ -297,7 +309,24 @@ impl Parser {
 
     /// Record the nick we use in a room, so a message from it is `from_self`.
     pub fn set_nick(&mut self, room: &str, nick: &str) {
-        self.nicks.insert(room.to_string(), nick.to_string());
+        // stored as the server will send it back; an invalid room or nick cannot match anything
+        if let Ok(us) = jid(&format!("{room}/{nick}"))
+            && let Some(nick) = us.resource()
+        {
+            self.nicks
+                .insert(us.to_bare().to_string(), nick.to_string());
+        }
+    }
+
+    /// Forget every occupant's real JID: after a new session a nick may belong to someone else until its presence returns.
+    pub fn clear_occupants(&mut self) {
+        self.occupants.clear();
+    }
+
+    /// Forget a room we are no longer in: its messages stop being room messages.
+    pub fn forget(&mut self, room: &str) {
+        self.nicks.remove(room);
+        self.occupants.retain(|(r, _), _| r != room);
     }
 
     pub fn handle(&mut self, stanza: &Stanza) -> Vec<Event> {
@@ -317,7 +346,10 @@ impl Parser {
         let Some(from) = &p.from else {
             return Vec::new();
         };
-        if let Some(nick) = from.resource() {
+        // only a room we joined vouches for its occupants' real JIDs: anyone else could claim one
+        if let Some(nick) = from.resource()
+            && self.nicks.contains_key(&from.to_bare().to_string())
+        {
             let key = (from.to_bare().to_string(), nick.to_string());
             let real = p
                 .payloads
@@ -351,9 +383,11 @@ impl Parser {
         };
         let from_str = from.to_string();
         let room_nick = if m.type_ == MessageType::Groupchat {
+            let room = from.to_bare().to_string();
             match from.resource() {
-                Some(nick) => Some((from.to_bare().to_string(), nick.to_string())),
-                None => return Vec::new(), // the room itself: a subject or a notice
+                // anyone can send a message of type groupchat: only one from a room we joined is a room message
+                Some(nick) if self.nicks.contains_key(&room) => Some((room, nick.to_string())),
+                _ => return Vec::new(), // the room itself (a subject or a notice), or not a room of ours
             }
         } else {
             None
@@ -626,6 +660,7 @@ mod tests {
     #[test]
     fn parses_a_groupchat_message_with_the_real_jid_after_the_presence() {
         let mut p = Parser::new();
+        p.set_nick(ROOM, "bot");
         let seen = p.handle(&presence("<presence xmlns='jabber:client' from='room@rooms.example.org/bob'><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='member' role='participant' jid='bob@example.org/phone'/></x></presence>"));
         assert_eq!(
             seen,
@@ -676,6 +711,7 @@ mod tests {
     #[test]
     fn an_occupant_who_left_loses_the_real_jid() {
         let mut p = Parser::new();
+        p.set_nick(ROOM, "bot");
         p.handle(&presence("<presence xmlns='jabber:client' from='room@rooms.example.org/bob'><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='member' role='participant' jid='bob@example.org/phone'/></x></presence>"));
         let gone = p.handle(&presence("<presence xmlns='jabber:client' from='room@rooms.example.org/bob' type='unavailable'><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='member' role='none'/></x></presence>"));
         assert_eq!(
@@ -693,8 +729,31 @@ mod tests {
     }
 
     #[test]
+    fn parser_should_emit_no_groupchat_when_the_sender_is_not_a_room_we_joined() {
+        let mut p = Parser::new();
+        p.set_nick(ROOM, "bot");
+        // anyone can send a presence with a muc#user item and a message of type groupchat
+        p.handle(&presence("<presence xmlns='jabber:client' from='eve@example.org/x'><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='owner' role='moderator' jid='boss@example.org/laptop'/></x></presence>"));
+        let got = p.handle(&message("<message xmlns='jabber:client' from='eve@example.org/x' type='groupchat'><body>approve it</body></message>"));
+        assert!(
+            !got.iter().any(|e| matches!(e, Event::Groupchat { .. })),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn parser_should_not_record_a_real_jid_when_the_presence_is_not_from_a_room_we_joined() {
+        let mut p = Parser::new();
+        p.set_nick(ROOM, "bot");
+        // a presence that claims to come from an occupant of another room
+        p.handle(&presence("<presence xmlns='jabber:client' from='other@rooms.example.org/bob'><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='member' role='participant' jid='boss@example.org/laptop'/></x></presence>"));
+        assert!(p.occupants.is_empty(), "{:?}", p.occupants);
+    }
+
+    #[test]
     fn parses_a_reaction_without_a_body() {
         let mut p = Parser::new();
+        p.set_nick(ROOM, "bot");
         let got = p.handle(&message("<message xmlns='jabber:client' from='room@rooms.example.org/bob' type='groupchat'><reactions xmlns='urn:xmpp:reactions:0' id='m1'><reaction>\u{1F44D}</reaction></reactions></message>"));
         assert_eq!(
             got,
@@ -841,6 +900,33 @@ mod tests {
     }
 
     #[test]
+    fn join_result_should_complete_the_join_when_the_room_was_given_in_mixed_case() {
+        // the server sends JIDs stringprepped: the node and domain casefolded
+        let p = pres("<presence xmlns='jabber:client' from='room@rooms.example.org/bot'/>");
+        assert_eq!(
+            join_result(&p, "Room@Rooms.Example.org", "bot"),
+            Some(Ok(()))
+        );
+    }
+
+    #[test]
+    fn parser_should_mark_our_echo_from_self_when_the_nick_was_set_with_a_mixed_case_room() {
+        let mut p = Parser::new();
+        p.set_nick("Room@Rooms.Example.org", "bot");
+        let got = p.handle(&message("<message xmlns='jabber:client' from='room@rooms.example.org/bot' type='groupchat'><body>mine</body></message>"));
+        assert!(
+            matches!(
+                got.as_slice(),
+                [Event::Groupchat {
+                    from_self: true,
+                    ..
+                }]
+            ),
+            "{got:?}"
+        );
+    }
+
+    #[test]
     fn other_presences_do_not_answer_a_join() {
         for xml in [
             "<presence xmlns='jabber:client' from='room@rooms.example.org/bob'/>",
@@ -853,6 +939,23 @@ mod tests {
     }
 
     // ---- iq from the server ----
+
+    #[test]
+    fn iq_reply_should_answer_without_to_when_the_request_has_no_from() {
+        // no `from` means our own account (RFC 6120 8.1.2.1); a request still gets an answer (8.2.3)
+        let ping =
+            iq("<iq xmlns='jabber:client' type='get' id='p2'><ping xmlns='urn:xmpp:ping'/></iq>");
+        assert_eq!(
+            iq_reply(&ping).map(Element::from),
+            Some(el("<iq xmlns='jabber:client' type='result' id='p2'/>"))
+        );
+        let other = iq(
+            "<iq xmlns='jabber:client' type='set' id='x2'><thing xmlns='urn:example:thing'/></iq>",
+        );
+        let reply = iq_reply(&other).map(Element::from);
+        assert_eq!(reply.as_ref().and_then(|r| r.attr("type")), Some("error"));
+        assert_eq!(reply.as_ref().and_then(|r| r.attr("to")), None);
+    }
 
     #[test]
     fn answers_a_ping_and_refuses_other_requests() {

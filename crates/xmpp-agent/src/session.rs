@@ -251,7 +251,7 @@ impl<C: Chat, L: Log> Session<C, L> {
             | Event::ChatState { .. }
             | Event::Presence { .. }
             | Event::Reconnecting
-            | Event::Reconnected
+            | Event::Reconnected { .. }
             | Event::Disconnected(_) => {}
         }
     }
