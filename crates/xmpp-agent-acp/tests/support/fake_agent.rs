@@ -3,15 +3,22 @@
 //! - `hello`: a thought, two text chunks, a tool call and its update, then `end_turn`
 //! - `ask`: a permission request; the text chunk reports the outcome (`allowed:<id>`, `rejected:<id>` or `denied` for a cancelled outcome), then `end_turn`
 //! - `slow`: text chunks until `session/cancel`, then `stopReason: cancelled`
+//! - `write`: a tool call whose raw input has file content, then a text chunk
+//! - `late`: waits for `session/cancel`, then asks a permission and reports its outcome (`late:<outcome>`)
 //! - `die`: write to stderr and exit with status 3
 //!
 //! `session/new` answers `fake-1` and sends two commands; `session/load` knows only `fake-1` and replays two updates.
 
+use std::collections::VecDeque;
 use std::io::{BufRead, Write};
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+
+/// Requests that arrived while a turn waited for something else; the main loop serves them next.
+static QUEUED: Mutex<VecDeque<Value>> = Mutex::new(VecDeque::new());
 
 fn send(v: Value) {
     let mut out = std::io::stdout().lock();
@@ -97,16 +104,55 @@ fn turn(id: &Value, prompt: &str, rx: &Receiver<Value>) {
             loop {
                 n += 1;
                 text(&format!("chunk{n} "));
-                if let Some(m) = next(rx, Duration::from_millis(20))
-                    && m["method"] == "session/cancel"
-                {
-                    stop = "cancelled";
-                    break;
+                if let Some(m) = next(rx, Duration::from_millis(20)) {
+                    if m["method"] == "session/cancel" {
+                        stop = "cancelled";
+                        break;
+                    }
+                    QUEUED.lock().unwrap().push_back(m);
                 }
                 if n > 1500 {
                     break;
                 }
             }
+        }
+        "write" => {
+            update(
+                json!({"sessionUpdate":"tool_call","toolCallId":"t3","title":"Write /home/user/a.txt","kind":"edit","status":"pending","rawInput":{"file_path":"/home/user/a.txt","content":"top secret body"}}),
+            );
+            text("wrote");
+        }
+        // Waits for a cancel, then asks for a permission: a request that arrives after /stop.
+        "late" => {
+            loop {
+                let Some(m) = next(rx, Duration::from_secs(30)) else {
+                    std::process::exit(1)
+                };
+                if m["method"] == "session/cancel" {
+                    break;
+                }
+            }
+            send(
+                json!({"jsonrpc":"2.0","id":101,"method":"session/request_permission","params":{
+                "sessionId":"fake-1",
+                "toolCall":{"toolCallId":"t4","title":"touch late.txt","kind":"execute","rawInput":{"command":"touch late.txt"}},
+                "options":[
+                    {"optionId":"allow","name":"Allow","kind":"allow_once"},
+                    {"optionId":"reject","name":"Reject","kind":"reject_once"}]}}),
+            );
+            loop {
+                let Some(m) = next(rx, Duration::from_secs(30)) else {
+                    std::process::exit(1)
+                };
+                if m["id"] == 101 {
+                    text(&format!(
+                        "late:{}",
+                        m["result"]["outcome"]["outcome"].as_str().unwrap_or("none")
+                    ));
+                    break;
+                }
+            }
+            stop = "cancelled";
         }
         "die" => {
             eprintln!("boom");
@@ -129,7 +175,11 @@ fn main() {
             }
         }
     });
-    while let Some(m) = next(&rx, Duration::from_secs(60)) {
+    loop {
+        let queued = QUEUED.lock().unwrap().pop_front();
+        let Some(m) = queued.or_else(|| next(&rx, Duration::from_secs(60))) else {
+            break;
+        };
         let id = m["id"].clone();
         match m["method"].as_str() {
             Some("initialize") => reply(
