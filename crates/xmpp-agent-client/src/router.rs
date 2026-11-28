@@ -223,12 +223,8 @@ pub fn route(text: &str, harness_commands: &[&str], terminal_commands: &[&str]) 
     if token.is_empty() {
         return rejected(Reason::Unknown, "", Vec::new());
     }
-    // Python slices the unstripped body by the token's length in characters; the token is ASCII, so that is its byte length,
-    // but leading whitespace can be wider. Skipping chars keeps the quirk: "/ mode plan" gives the args "e plan".
-    let rest = body
-        .char_indices()
-        .nth(token.len())
-        .map_or("", |(i, _)| &body[i..]);
+    // The token is ASCII and starts the body once its leading whitespace is gone, so its byte length is the offset.
+    let rest = &body.trim_start_matches(is_py_space)[token.len()..];
     let args = py_strip(rest);
     let lowered = token.to_ascii_lowercase();
     if LOCAL_COMMANDS.contains(&lowered.as_str()) {

@@ -45,7 +45,10 @@ MUTATIONS = [
     ("xmpp_agent_client/router", "terminal commands pass", "    if token in terminal_commands:\n        return Rejected(\"interactive\", token)\n", ""),
     ("xmpp_agent_client/router", "unknown becomes a prompt", "    known = sorted(set(harness_commands) | LOCAL_COMMANDS)\n    return Rejected(\"unknown\", token, tuple(difflib.get_close_matches(token, known, n=3, cutoff=0.6)))", "    return Prompt(text)"),
     ("xmpp_agent_client/router", "local names are case sensitive", "lowered = token.lower()", "lowered = token"),
-    ("xmpp_agent_client/router", "args keep padding", "args = body[len(token):].strip()", "args = body[len(token):]"),
+    ("xmpp_agent_client/router", "args keep padding", "args = body.lstrip()[len(token):].strip()", "args = body.lstrip()[len(token):]"),
+    ("xmpp_agent_client/router", "args cut from the unstripped body", "args = body.lstrip()[len(token):].strip()", "args = body[len(token):].strip()"),
+    ("xmpp_agent_client/router", "harness check before terminal", "    if token in terminal_commands:\n        return Rejected(\"interactive\", token)\n    if token in harness_commands:", "    if token in harness_commands:\n        return Harness(token, args, f\"/{token} {args}\" if args else f\"/{token}\")\n    if token in terminal_commands:\n        return Rejected(\"interactive\", token)\n    if False:"),
+    ("xmpp_agent_client/router", "terminal check before local", "    if lowered in LOCAL_COMMANDS:\n        return Local(lowered, args)\n    if token in terminal_commands:\n        return Rejected(\"interactive\", token)\n", "    if token in terminal_commands:\n        return Rejected(\"interactive\", token)\n    if lowered in LOCAL_COMMANDS:\n        return Local(lowered, args)\n"),
     ("xmpp_agent_client/router", "double slash not an escape", "    if text.startswith(\"//\"):\n        return text[2:]\n", ""),
     # redact: token shapes and structure
     ("xmpp_agent_common/redact", "private key kept", "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----", "-----NEVER-----"),
