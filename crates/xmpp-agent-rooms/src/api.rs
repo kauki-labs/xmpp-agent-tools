@@ -106,9 +106,13 @@ fn service_text(body: &str) -> String {
     }
 }
 
-/// Remove secrets from text of an outside origin, then cut it to [`ERROR_TEXT_MAX_CHARS`].
+/// Remove secrets and control characters (a forged line, a terminal escape) from text of an outside origin, then cut it to [`ERROR_TEXT_MAX_CHARS`].
 pub fn sanitize(text: &str) -> String {
-    redact(text).chars().take(ERROR_TEXT_MAX_CHARS).collect()
+    redact(text)
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(ERROR_TEXT_MAX_CHARS)
+        .collect()
 }
 
 #[cfg(test)]
@@ -119,6 +123,13 @@ mod requests {
 
     fn body(request: &Request) -> Value {
         serde_json::from_str(&request.body).expect("the body is JSON")
+    }
+
+    #[test]
+    fn map_create_should_strip_control_characters_when_a_409_text_has_them() {
+        let error = map_create(409, r#"{"error": "a\nb\u001b[2J"}"#).expect_err("409");
+        let shown = error.to_string();
+        assert!(!shown.chars().any(char::is_control), "{shown:?}");
     }
 
     #[test]

@@ -54,9 +54,11 @@ A `200` whose body does not match the shape above is an error. The client fails 
 
 | Setting | Source | Default |
 | ------- | ------ | ------- |
-| rights service base URL | env `XAT_RIGHTS_URL`, or `rights_url` in the `--config` file | none, required |
+| rights service base URL | env `XAT_RIGHTS_URL`, or `rights_url` in the `--config` file; `https://`, or `http://` only for `127.0.0.1`, `::1` or `localhost` | none, required |
 | bearer token | env `XAT_RIGHTS_TOKEN`, or `rights_token` in the `--config` file | none, required |
 | request timeout | `timeout_secs` in the `--config` file | 10 |
 | capabilities | env `XAT_CAPABILITIES`, a comma or space separated list, or `--capabilities`; the flag wins over the variable | none; `rooms` is required |
+
+TLS is required: the bearer token and the answers must not cross a network in the clear, so the client refuses any other `http://` URL. The client trusts the bundled public web roots only; it does not read `SSL_CERT_FILE` or the system store, so a service behind a private CA needs a certificate from a public CA, or a loopback TLS-terminating proxy.
 
 An environment variable overrides the same setting in the file. The file is read only when the `rooms` capability is granted.

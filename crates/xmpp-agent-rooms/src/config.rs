@@ -74,6 +74,22 @@ fn file_error(text: &str, error: &toml::de::Error) -> ConfigError {
     ))
 }
 
+/// Plain `http://` is allowed to a loopback host only: the bearer token and the answers would cross the network in the clear.
+fn is_loopback_http(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.contains('@') {
+        return false;
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    matches!(host, "127.0.0.1" | "::1" | "localhost")
+}
+
 impl Config {
     /// Merge the environment over the TOML text of a config file. An environment value wins.
     pub fn load(env: &Env, file: Option<&str>) -> Result<Self, ConfigError> {
@@ -88,7 +104,7 @@ impl Config {
         let token = present(&env.token)
             .or_else(|| present(&from_file.rights_token))
             .ok_or(ConfigError::Missing("XAT_RIGHTS_TOKEN"))?;
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
+        if !(url.starts_with("https://") || is_loopback_http(&url)) {
             return Err(ConfigError::Url);
         }
         let timeout_secs = match from_file.timeout_secs {
@@ -172,22 +188,22 @@ mod settings {
 
     #[test]
     fn load_should_read_the_file_when_the_environment_is_empty() {
-        let file = "rights_url = \"http://rights.example.org:8080\"\nrights_token = \"tok-file\"\ntimeout_secs = 3\n";
+        let file = "rights_url = \"https://rights.example.org:8080\"\nrights_token = \"tok-file\"\ntimeout_secs = 3\n";
         let config = Config::load(&Env::default(), Some(file)).expect("loads");
-        assert_eq!(config.rights_url, "http://rights.example.org:8080");
+        assert_eq!(config.rights_url, "https://rights.example.org:8080");
         assert_eq!(config.token.expose(), "tok-file");
         assert_eq!(config.timeout, Duration::from_secs(3));
     }
 
     #[test]
     fn load_should_prefer_the_environment_when_the_file_sets_the_same_value() {
-        let file = "rights_url = \"http://file.example.org\"\nrights_token = \"tok-file\"\n";
+        let file = "rights_url = \"https://file.example.org\"\nrights_token = \"tok-file\"\n";
         let config = Config::load(
-            &env(Some("http://env.example.org"), Some("tok-env")),
+            &env(Some("https://env.example.org"), Some("tok-env")),
             Some(file),
         )
         .expect("loads");
-        assert_eq!(config.rights_url, "http://env.example.org");
+        assert_eq!(config.rights_url, "https://env.example.org");
         assert_eq!(config.token.expose(), "tok-env");
     }
 
@@ -206,12 +222,32 @@ mod settings {
     )]
     #[case(Some("rights.example.org"), Some("tok"), ConfigError::Url)]
     #[case(Some("ftp://rights.example.org"), Some("tok"), ConfigError::Url)]
+    #[case(Some("http://rights.example.org"), Some("tok"), ConfigError::Url)]
+    #[case(Some("http://127.0.0.1.example.org"), Some("tok"), ConfigError::Url)]
+    #[case(Some("http://localhost.example.org"), Some("tok"), ConfigError::Url)]
+    #[case(
+        Some("http://127.0.0.1@rights.example.org"),
+        Some("tok"),
+        ConfigError::Url
+    )]
     fn load_should_fail_with_a_clear_error_when_a_setting_is_missing_or_bad(
         #[case] url: Option<&str>,
         #[case] token: Option<&str>,
         #[case] expected: ConfigError,
     ) {
         assert_eq!(Config::load(&env(url, token), None), Err(expected));
+    }
+
+    #[rstest]
+    #[case("http://127.0.0.1:8080")]
+    #[case("http://127.0.0.1")]
+    #[case("http://localhost:8080/")]
+    #[case("http://[::1]:8080")]
+    fn load_should_accept_plain_http_when_the_host_is_loopback(#[case] url: &str) {
+        assert!(
+            Config::load(&env(Some(url), Some("tok")), None).is_ok(),
+            "{url}"
+        );
     }
 
     #[test]
@@ -227,7 +263,7 @@ mod settings {
         let file = "timeout_secs = 0\n";
         assert!(matches!(
             Config::load(
-                &env(Some("http://rights.example.org"), Some("tok")),
+                &env(Some("https://rights.example.org"), Some("tok")),
                 Some(file)
             ),
             Err(ConfigError::File(_))
