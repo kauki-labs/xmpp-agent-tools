@@ -64,7 +64,7 @@ def route(text, harness_commands=(), terminal_commands=()):
         return Prompt(text)  # a path or other text that merely starts with a slash
     if not token:
         return Rejected("unknown")
-    args = body[len(token):].strip()
+    args = body.lstrip()[len(token):].strip()
     lowered = token.lower()
     if lowered in LOCAL_COMMANDS:
         return Local(lowered, args)

@@ -92,5 +92,12 @@ in
     pkgs.actionlint
     pkgs.zizmor
     pkgs.python3
+  ]
+  # The tests in `crates/*/tests/prosody.rs` need a Prosody, openssl and `kill`. They run in the dev shell, not as a flake
+  # check: the Nix build sandbox has no resolv.conf, and the XMPP client times out there. nixpkgs builds prosody for Linux only.
+  ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+    pkgs.prosody
+    pkgs.openssl
+    pkgs.procps
   ];
 }

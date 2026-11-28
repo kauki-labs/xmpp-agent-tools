@@ -55,6 +55,24 @@ class LocalCommands(unittest.TestCase):
         self.assertEqual(r("/mode   plan  "), Local("mode", "plan"))
 
 
+class Prefix(unittest.TestCase):
+    def test_a_space_after_the_prefix_does_not_corrupt_the_args(self):
+        self.assertEqual(r("/ mode plan"), Local("mode", "plan"))
+        self.assertEqual(r("/\u3000mode plan"), Local("mode", "plan"))
+        self.assertEqual(r("// simplify x"), Harness("simplify", "x", "/simplify x"))
+        self.assertEqual(r("/  simplify x"), Harness("simplify", "x", "/simplify x"))
+
+
+class Order(unittest.TestCase):
+    def test_a_terminal_command_is_rejected_before_the_harness_check(self):
+        got = route("/doctor", harness_commands={"doctor", "simplify"}, terminal_commands={"doctor"})
+        self.assertEqual(got, Rejected("interactive", "doctor"))
+
+    def test_a_local_command_wins_over_a_terminal_command_of_the_same_name(self):
+        got = route("/stop", harness_commands=HARNESS, terminal_commands={"stop"})
+        self.assertEqual(got, Local("stop", ""))
+
+
 class Escapes(unittest.TestCase):
     """Gajim has its own / commands and may eat a leading slash; // and ! reach the bridge unchanged."""
 
