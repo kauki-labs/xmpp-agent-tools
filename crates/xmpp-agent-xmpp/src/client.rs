@@ -64,6 +64,11 @@ fn next_id() -> String {
     format!("xat-{start:x}-{}", COUNT.fetch_add(1, Ordering::Relaxed))
 }
 
+/// Refuse an upload slot URL that is not HTTPS (XEP-0363 requires it), except on a loopback host.
+fn check_slot_url(_url: &str) -> Result<(), Error> {
+    Ok(())
+}
+
 type Reply<T> = oneshot::Sender<Result<T, Error>>;
 
 enum Pending {
@@ -547,5 +552,137 @@ impl Actor {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod offline {
+    use super::*;
+    use rstest::rstest;
+    use tokio::sync::oneshot::error::TryRecvError;
+    use xmpp_parsers::minidom::Element;
+
+    const OWN: &str = "bot@example.org";
+    const ROOM: &str = "room@rooms.example.org";
+
+    /// An actor on a stream that never connects. The connector holds the slot: dropping it makes the stream panic.
+    fn offline() -> (Actor, mpsc::Receiver<Event>) {
+        let connector: login::Connector = Box::new(|_, mut slot| {
+            tokio::spawn(async move { slot.closed().await });
+        });
+        let (events, events_rx) = mpsc::channel(16);
+        let actor = Actor {
+            stream: StanzaStream::new(connector, 32),
+            events,
+            parser: Parser::new(),
+            pending: HashMap::new(),
+            joins: HashMap::new(),
+            rooms: HashMap::new(),
+            own_bare: OWN.into(),
+            ready: None,
+            unconfirmed: login::Unconfirmed::default(),
+        };
+        (actor, events_rx)
+    }
+
+    fn iq(xml: &str) -> Iq {
+        Iq::try_from(xml.parse::<Element>().unwrap()).unwrap()
+    }
+
+    fn slot_result(id: &str, from: &str) -> Iq {
+        iq(&format!(
+            "<iq xmlns='jabber:client' type='result' id='{id}' from='{from}'><slot xmlns='urn:xmpp:http:upload:0'><put url='https://upload.example.org/a'/><get url='https://upload.example.org/a'/></slot></iq>"
+        ))
+    }
+
+    fn fin(id: &str, from: Option<&str>) -> Iq {
+        let from = from.map(|f| format!(" from='{f}'")).unwrap_or_default();
+        iq(&format!(
+            "<iq xmlns='jabber:client' type='result' id='{id}'{from}><fin xmlns='urn:xmpp:mam:2' complete='true'><set xmlns='http://jabber.org/protocol/rsm'/></fin></iq>"
+        ))
+    }
+
+    #[tokio::test]
+    async fn actor_should_not_resolve_an_upload_slot_when_the_result_comes_from_another_sender() {
+        let (mut actor, _events) = offline();
+        let (tx, mut rx) = oneshot::channel();
+        let request =
+            stanza::slot_request("upload.example.org", "u1", "a.txt", 1, "text/plain").unwrap();
+        actor.command(Cmd::Iq(request, Pending::Iq(tx), None)).await;
+
+        actor.iq(slot_result("u1", "eve@example.org/x")).await;
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+
+        actor.iq(slot_result("u1", "upload.example.org")).await;
+        assert!(matches!(rx.try_recv(), Ok(Ok(Iq::Result { .. }))));
+    }
+
+    #[tokio::test]
+    async fn actor_should_not_end_a_room_history_when_the_fin_comes_from_another_sender() {
+        let (mut actor, _events) = offline();
+        let (tx, mut rx) = oneshot::channel();
+        let query = stanza::history_query("h1", "q1", Some(ROOM), true, 5, None).unwrap();
+        let pending = Pending::History {
+            queryid: "q1".into(),
+            scope: String::new(),
+            items: Vec::new(),
+            reply: tx,
+        };
+        actor
+            .command(Cmd::Iq(query, pending, Some(ROOM.into())))
+            .await;
+
+        actor.iq(fin("h1", Some("eve@example.org/x"))).await;
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+
+        actor.iq(fin("h1", Some(ROOM))).await;
+        assert!(matches!(rx.try_recv(), Ok(Ok(_))));
+    }
+
+    #[rstest]
+    #[case::own_account_without_from(None, true)]
+    #[case::own_bare_jid(Some(OWN), true)]
+    #[case::someone_else(Some("eve@example.org/x"), false)]
+    #[tokio::test]
+    async fn actor_should_end_an_own_archive_query_only_when_the_fin_comes_from_our_account(
+        #[case] from: Option<&str>,
+        #[case] resolved: bool,
+    ) {
+        let (mut actor, _events) = offline();
+        let (tx, mut rx) = oneshot::channel();
+        let query = stanza::history_query("h2", "q2", None, false, 5, None).unwrap();
+        let pending = Pending::History {
+            queryid: "q2".into(),
+            scope: String::new(),
+            items: Vec::new(),
+            reply: tx,
+        };
+        actor.command(Cmd::Iq(query, pending, None)).await;
+
+        actor.iq(fin("h2", from)).await;
+        assert_eq!(matches!(rx.try_recv(), Ok(Ok(_))), resolved);
+    }
+
+    #[test]
+    fn next_id_should_end_in_a_random_part_when_called_twice() {
+        let tail = |id: &str| id.rsplit('-').next().unwrap_or_default().to_string();
+        let (a, b) = (tail(&next_id()), tail(&next_id()));
+        assert_eq!(a.len(), 16, "{a}");
+        assert_ne!(a, b);
+    }
+
+    #[rstest]
+    #[case::https("https://upload.example.org/a", true)]
+    #[case::http_localhost("http://localhost:5280/a", true)]
+    #[case::http_loopback_v4("http://127.0.0.1:5280/a", true)]
+    #[case::http_loopback_v6("http://[::1]:5280/a", true)]
+    #[case::http_remote("http://upload.example.org/a", false)]
+    #[case::other_scheme("ftp://upload.example.org/a", false)]
+    #[case::not_a_url("not a url", false)]
+    fn check_slot_url_should_accept_only_https_or_loopback_http(
+        #[case] url: &str,
+        #[case] accepted: bool,
+    ) {
+        assert_eq!(check_slot_url(url).is_ok(), accepted, "{url}");
     }
 }

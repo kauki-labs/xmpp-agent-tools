@@ -16,4 +16,5 @@ tokio-xmpp.workspace = true
 xmpp-parsers.workspace = true
 
 [dev-dependencies]
+rstest.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "process", "net", "io-util"] }
