@@ -7,7 +7,7 @@ use xmpp_parsers::chatstates::ChatState;
 use xmpp_parsers::data_forms::{DataForm, DataFormType, Field, FieldType};
 use xmpp_parsers::http_upload::SlotRequest;
 use xmpp_parsers::iq::Iq;
-use xmpp_parsers::jid::Jid;
+use xmpp_parsers::jid::{BareJid, Jid};
 use xmpp_parsers::mam::{self, Fin};
 use xmpp_parsers::message::{Id, Lang, Message, MessageType};
 use xmpp_parsers::message_correct::Replace;
@@ -22,6 +22,14 @@ use crate::{Archived, Error, Event};
 
 fn jid(s: &str) -> Result<Jid, Error> {
     s.parse()
+        .map_err(|e| Error::InvalidArgument(format!("{s:?}: {e}")))
+}
+
+/// A bare JID in the form the server sends it back: stringprepped, so the node and domain are casefolded. Room JIDs are
+/// stored and compared in this form.
+pub fn bare(s: &str) -> Result<String, Error> {
+    s.parse::<BareJid>()
+        .map(|j| j.to_string())
         .map_err(|e| Error::InvalidArgument(format!("{s:?}: {e}")))
 }
 
@@ -240,21 +248,15 @@ pub fn mam_fin(iq: &Iq) -> Option<(String, Fin)> {
 
 /// How a room join ended, if `p` is the answer: the room echoes our own presence on success, or sends an error.
 pub fn join_result(p: &Presence, room: &str, nick: &str) -> Option<Result<(), String>> {
-    if p.from.as_ref().map(ToString::to_string) != Some(format!("{room}/{nick}"))
-        && p.from.as_ref().map(|f| f.to_bare().to_string()) != Some(room.to_string())
-    {
+    // compared as parsed JIDs: the server sends them stringprepped
+    let us = jid(&format!("{room}/{nick}")).ok()?;
+    let from = p.from.as_ref()?;
+    if *from != us && from.to_bare() != us.to_bare() {
         return None;
     }
     match p.type_ {
-        PresenceType::Error => Some(Err(format!("{room}: join refused"))),
-        PresenceType::None
-            if p.from
-                .as_ref()
-                .and_then(|f| f.resource())
-                .is_some_and(|r| r.as_str() == nick) =>
-        {
-            Some(Ok(()))
-        }
+        PresenceType::Error => Some(Err(format!("{}: join refused", us.to_bare()))),
+        PresenceType::None if *from == us => Some(Ok(())),
         _ => None,
     }
 }
@@ -297,7 +299,13 @@ impl Parser {
 
     /// Record the nick we use in a room, so a message from it is `from_self`.
     pub fn set_nick(&mut self, room: &str, nick: &str) {
-        self.nicks.insert(room.to_string(), nick.to_string());
+        // stored as the server will send it back; an invalid room or nick cannot match anything
+        if let Ok(us) = jid(&format!("{room}/{nick}"))
+            && let Some(nick) = us.resource()
+        {
+            self.nicks
+                .insert(us.to_bare().to_string(), nick.to_string());
+        }
     }
 
     pub fn handle(&mut self, stanza: &Stanza) -> Vec<Event> {

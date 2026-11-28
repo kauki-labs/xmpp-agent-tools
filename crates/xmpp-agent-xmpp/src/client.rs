@@ -225,10 +225,9 @@ impl XmppClient {
     /// accept a default configuration. The client joins it again after a reconnect.
     pub async fn join_room(&self, room: &str, nick: &str) -> Result<(), Error> {
         stanza::join(room, nick)?; // validate before anything is recorded
-        self.ask("join room", |r| {
-            Cmd::Join(room.to_string(), nick.to_string(), r)
-        })
-        .await
+        let room = stanza::bare(room)?;
+        self.ask("join room", |r| Cmd::Join(room, nick.to_string(), r))
+            .await
     }
 
     /// Upload a file through the XEP-0363 service `upload_host` and return the URL to fetch it from.
@@ -296,7 +295,10 @@ impl XmppClient {
         }
         let (id, queryid) = (next_id(), next_id());
         let iq = stanza::history_query(&id, &queryid, with, room, limit, before)?;
-        let scope = if room { with.map(str::to_string) } else { None };
+        let scope = match (room, with) {
+            (true, Some(room)) => Some(stanza::bare(room)?),
+            _ => None,
+        };
         let step = "history";
         let (tx, rx) = oneshot::channel();
         let pending = Pending::History {
