@@ -82,25 +82,6 @@ in
           actionlint .github/workflows/*.yaml
           zizmor --offline --format plain .github/workflows
         '';
-  }
-  # nixpkgs builds prosody for Linux only, so on darwin the output is absent instead of failing the evaluation.
-  // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
-    # Every crate's `prosody` test target against a real Prosody. The same test file skips itself in `test` (no XAT_TEST_PROSODY_BIN there);
-    # here it gets a prosody from nixpkgs and runs. The sandbox allows loopback, which is all the test needs.
-    prosody = craneLib.cargoTest (
-      withDeps
-      // {
-        pname = "xmpp-agent-tools-prosody";
-        cargoTestExtraArgs = "--workspace --test prosody";
-        nativeCheckInputs = [
-          pkgs.prosody
-          pkgs.openssl
-          # the tests stop a server with `kill`
-          pkgs.procps
-        ];
-        XAT_TEST_PROSODY_BIN = pkgs.lib.getExe' pkgs.prosody "prosody";
-      }
-    );
   };
 
   # The workspace build. It holds the libraries only; the binaries land here when they exist.
@@ -111,5 +92,12 @@ in
     pkgs.actionlint
     pkgs.zizmor
     pkgs.python3
+  ]
+  # The tests in `crates/*/tests/prosody.rs` need a Prosody, openssl and `kill`. They run in the dev shell, not as a flake
+  # check: the Nix build sandbox has no resolv.conf, and the XMPP client times out there. nixpkgs builds prosody for Linux only.
+  ++ pkgs.lib.optionals pkgs.stdenv.isLinux [
+    pkgs.prosody
+    pkgs.openssl
+    pkgs.procps
   ];
 }
