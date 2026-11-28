@@ -297,6 +297,13 @@ mod tests {
     }
 
     #[test]
+    fn lower_should_be_reviewed_when_the_toolchain_moves_to_a_newer_unicode() {
+        // `is_newer_capital` lists the capitals of Unicode 16 and 17 that Python 3.13 (Unicode 15.1) leaves alone. A toolchain
+        // with Unicode 18 may lowercase more of them: list the new capitals, then raise this version.
+        assert_eq!(char::UNICODE_VERSION, (17, 0, 0));
+    }
+
+    #[test]
     fn digit_zeros_should_hold_every_python_decimal_digit_when_listed() {
         // Python: sum(1 for c in range(0x110000) if chr(c).isdecimal()) == 680, and every run is ten digits from value 0.
         let count = (0..0x11_0000)

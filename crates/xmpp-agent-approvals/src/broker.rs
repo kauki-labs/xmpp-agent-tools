@@ -169,7 +169,7 @@ pub struct Reply {
 /// Why [`Broker::submit`] or [`Broker::submit_question`] refused to take a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubmitError {
-    /// The id source gave a taken id 101 times in a row (Python raises `RuntimeError`).
+    /// The id source gave a taken id on each of 100 checks in a row (Python raises `RuntimeError`).
     IdAllocation,
     /// The broker's timeout is infinite or not a number, so a request would never expire (Python raises `OverflowError` or
     /// `ValueError` while it words the request).
@@ -531,8 +531,9 @@ impl Broker {
         }
     }
 
-    fn minutes(&self) -> i64 {
-        (self.timeout / 60.0).round_ties_even() as i64
+    /// Python's `round(timeout / 60)` as text: an int of any size, and `0` for a negative zero.
+    fn minutes(&self) -> String {
+        format!("{:.0}", (self.timeout / 60.0).round_ties_even() + 0.0)
     }
 
     fn request(
@@ -543,6 +544,10 @@ impl Broker {
         tool_input: Map<String, Value>,
         tool_use_id: &str,
     ) -> Result<Request, SubmitError> {
+        let deadline = (self.clock)() + self.timeout;
+        if !deadline.is_finite() {
+            return Err(SubmitError::DeadlineNotFinite);
+        }
         let mut request_id = (self.ids)();
         let mut found = false;
         for _ in 0..ID_ATTEMPTS {
@@ -562,7 +567,7 @@ impl Broker {
             tool_name: tool_name.to_owned(),
             tool_input,
             tool_use_id: tool_use_id.to_owned(),
-            deadline: (self.clock)() + self.timeout,
+            deadline,
         })
     }
 
