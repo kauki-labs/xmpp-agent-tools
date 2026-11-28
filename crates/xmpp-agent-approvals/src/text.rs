@@ -297,6 +297,13 @@ mod tests {
     }
 
     #[test]
+    fn lower_should_be_reviewed_when_the_toolchain_moves_to_a_newer_unicode() {
+        // `is_newer_capital` lists the capitals of Unicode 16 and 17 that Python 3.13 (Unicode 15.1) leaves alone. A toolchain
+        // with Unicode 18 may lowercase more of them: list the new capitals, then raise this version.
+        assert_eq!(char::UNICODE_VERSION, (17, 0, 0));
+    }
+
+    #[test]
     fn digit_zeros_should_hold_every_python_decimal_digit_when_listed() {
         // Python: sum(1 for c in range(0x110000) if chr(c).isdecimal()) == 680, and every run is ten digits from value 0.
         let count = (0..0x11_0000)
@@ -304,6 +311,16 @@ mod tests {
             .filter(|c| parse_numbers(&c.to_string()).is_some())
             .count();
         assert_eq!(count, 680);
-        assert_eq!(DIGIT_ZEROS.len() * 10, 680);
+        // Python: [c for c in range(0x110000) if chr(c).isdecimal() and unicodedata.decimal(chr(c)) == 0]
+        let python = [
+            0x30, 0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6,
+            0xd66, 0xde6, 0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0,
+            0x1a80, 0x1a90, 0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0,
+            0xaa50, 0xabf0, 0xff10, 0x104a0, 0x10d30, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0,
+            0x11450, 0x114d0, 0x11650, 0x116c0, 0x11730, 0x118e0, 0x11950, 0x11c50, 0x11d50,
+            0x11da0, 0x11f50, 0x16a60, 0x16ac0, 0x16b50, 0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec,
+            0x1d7f6, 0x1e140, 0x1e2f0, 0x1e4f0, 0x1e950, 0x1fbf0,
+        ];
+        assert_eq!(DIGIT_ZEROS, python);
     }
 }

@@ -1468,7 +1468,7 @@ mod exactness {
 
     #[test]
     fn broker_should_keep_one_answer_when_two_questions_have_the_same_text() {
-        // Python: d["q"] = "1"; d["r"] = "2"; d["q"] = "3" gives {"q": "3", "r": "2"}.
+        // Python: d["q"] = "A"; d["r"] = "B"; d["q"] = "B" gives {"q": "B", "r": "B"}: the last write wins, the first key keeps its place.
         let q = |text: &str| json!({"question": text, "options": [{"label": "A"}, {"label": "B"}]});
         let input = json!({"questions": [q("q"), q("r"), q("q")]});
         let (mut broker, _) = make();
@@ -1476,14 +1476,14 @@ mod exactness {
         broker.handle_reply(ME, CTX, "1");
         broker.handle_reply(ME, CTX, "2");
         let updated = broker
-            .handle_reply(ME, CTX, "1")
+            .handle_reply(ME, CTX, "2")
             .decision
             .unwrap()
             .updated_input
             .unwrap();
         assert_eq!(
             serde_json::to_string(&updated["answers"]).unwrap(),
-            r#"{"q":"A","r":"B"}"#
+            r#"{"q":"B","r":"B"}"#
         );
     }
 
@@ -1635,19 +1635,79 @@ mod exactness {
     }
 
     #[test]
-    fn broker_should_reject_a_remembered_call_when_the_timeout_is_not_finite() {
-        // A remembered call is answered at once, but the broker is misconfigured all the same: it fails like any other request.
-        let mut broker = Broker::new(
-            [ME],
-            Box::new(|| 1000.0),
-            Box::new(|| "a1".to_owned()),
-            f64::NAN,
-            20,
+    fn broker_should_tell_integers_apart_when_they_differ_beyond_64_bits() {
+        // Python ints have no limit; without arbitrary precision both numbers of a pair would collapse to one f64.
+        for (first, second) in [
+            ("18446744073709551616", "18446744073709551617"),
+            ("-9223372036854775809", "-9223372036854775810"),
+        ] {
+            let one: Value = serde_json::from_str(&format!(r#"{{"n":{first}}}"#)).unwrap();
+            let other: Value = serde_json::from_str(&format!(r#"{{"n":{second}}}"#)).unwrap();
+            let (mut broker, _) = make();
+            broker.submit(CTX, "Bash", &one, "tu1").unwrap();
+            broker.handle_reply(ME, CTX, "2");
+            let remembered = broker.submit(CTX, "Bash", &one, "tu2").unwrap();
+            let decision = remembered.decision.unwrap();
+            assert!(
+                decision.permission_result().to_string().contains(first),
+                "the approved input keeps its digits: {first}"
+            );
+            assert!(
+                broker
+                    .submit(CTX, "Bash", &other, "tu3")
+                    .unwrap()
+                    .request
+                    .is_some(),
+                "a different integer is not remembered: {second}"
+            );
+        }
+    }
+
+    #[test]
+    fn broker_should_reject_a_request_when_the_deadline_is_not_finite() {
+        // timeout f64::MAX with a clock at 1e300 adds up to infinity, and a clock that is not a number gives NaN.
+        for (now, timeout) in [(1e300, f64::MAX), (f64::NAN, 900.0), (f64::INFINITY, 900.0)] {
+            let calls = Arc::new(Mutex::new(0));
+            let counted = Arc::clone(&calls);
+            let ids = move || {
+                *counted.lock().unwrap() += 1;
+                "a1".to_owned()
+            };
+            let mut broker = Broker::new([ME], Box::new(move || now), Box::new(ids), timeout, 20);
+            assert_eq!(
+                broker
+                    .submit(CTX, "Bash", &json!({"command": "x"}), "tu1")
+                    .unwrap_err(),
+                SubmitError::DeadlineNotFinite,
+                "{now} {timeout}"
+            );
+            assert_eq!(
+                broker.submit_question(CTX, &question(), "tu2").unwrap_err(),
+                SubmitError::DeadlineNotFinite,
+                "{now} {timeout}"
+            );
+            assert!(broker.pending(None).is_empty(), "{now} {timeout}");
+            assert_eq!(*calls.lock().unwrap(), 0, "no id is taken: {now} {timeout}");
+        }
+    }
+
+    #[test]
+    fn broker_should_word_the_minutes_in_full_when_the_timeout_is_huge_or_negative() {
+        // Python: round(1e300 / 60) is an int with 300 digits; round(-5 / 60) is 0, not -0.
+        let (mut broker, _) = make_with(&[ME], 1e300, 20);
+        let text = bash(&mut broker).text.unwrap();
+        assert!(
+            text.contains(concat!(
+                "It is denied after 16666666666666667541746004253407004145074476351802652581930901925196707633148469",
+                "929772856251340797734061740730548064636282375387256007176260746536413111783047473120015442930062297",
+                "170563246468167656149220582846665751351983982794014667910879046335708242987646480334280713968594491",
+                "203273114424323342336 min"
+            )),
+            "{text}"
         );
-        assert_eq!(
-            broker.submit(CTX, "Bash", &json!({}), "tu1").unwrap_err(),
-            SubmitError::TimeoutNotFinite
-        );
+        let (mut broker, _) = make_with(&[ME], -5.0, 20);
+        let text = bash(&mut broker).text.unwrap();
+        assert!(text.contains("denied after 0 min"), "{text}");
     }
 
     #[test]
