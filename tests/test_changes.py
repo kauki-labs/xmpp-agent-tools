@@ -52,7 +52,9 @@ class Classify(unittest.TestCase):
 class Rust(unittest.TestCase):
     def test_rust_sources_and_manifests_run_the_rust_job(self):
         for path in ("crates/xmpp-agent-common/src/redact.rs", "build.rs", "Cargo.toml", "Cargo.lock", "crates/x/Cargo.toml", "rust-toolchain.toml",
-                     "rustfmt.toml", ".rustfmt.toml", "clippy.toml", ".cargo/config.toml", "flake.nix", "flake.lock", "rust-toolchain"):
+                     "rustfmt.toml", ".rustfmt.toml", "clippy.toml", ".cargo/config.toml", "flake.nix", "flake.lock", "rust-toolchain",
+                     "nix/xmpp-agent-tools.nix",
+                     "crates/x/tests/fixtures/a.lua", "crates/x/tests/fixtures/ca.pem", "crates/x/README.md"):
             self.assertTrue(changes.classify(["README.md", path])["rust"], path)
 
     def test_a_change_without_rust_files_skips_the_rust_job(self):
@@ -60,7 +62,7 @@ class Rust(unittest.TestCase):
             self.assertFalse(changes.classify([path])["rust"], path)
 
     def test_lookalike_names_are_not_rust(self):
-        for path in ("docs/Cargo.toml.md", "src/rs", "notes.rs.txt", "src/mycargo.toml", "Cargo.toml.bak", "docs/flake.nix.md"):
+        for path in ("docs/Cargo.toml.md", "src/rs", "notes.rs.txt", "src/mycargo.toml", "Cargo.toml.bak", "docs/flake.nix.md", "docs/nix.txt"):
             self.assertFalse(changes.classify([path])["rust"], path)
 
     def test_an_unknown_diff_runs_the_rust_job(self):
@@ -88,6 +90,28 @@ class DiffCommand(unittest.TestCase):
 
     def test_paths_are_not_quoted(self):
         self.assertIn("core.quotePath=false", self.lines[0])
+
+
+class ProsodyJob(unittest.TestCase):
+    """A skipped Prosody test passes. The job must fail, not go green, when it has no Prosody to run against."""
+
+    def setUp(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "pr.yaml"), encoding="utf-8") as workflow:
+            self.lines = [line for line in workflow.read().splitlines() if "XAT_TEST_PROSODY_BIN" in line and "cargo test" in line]
+
+    def test_the_workflow_has_one_prosody_command(self):
+        self.assertEqual(len(self.lines), 1, self.lines)
+
+    def test_a_missing_prosody_fails_the_job(self):
+        self.assertIn('test -x "$XAT_TEST_PROSODY_BIN"', self.lines[0])
+
+    def test_the_shell_stops_at_the_first_failure(self):
+        self.assertRegex(self.lines[0], r"bash -[a-z]*e[a-z]* ")
+
+    def test_the_dev_shell_does_not_use_the_deprecated_stdenv_platform_flag(self):
+        path = os.path.join(os.path.dirname(__file__), "..", "nix", "xmpp-agent-tools.nix")
+        with open(path, encoding="utf-8") as f:
+            self.assertNotIn("stdenv.isLinux", f.read())
 
 
 class Main(unittest.TestCase):
