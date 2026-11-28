@@ -634,6 +634,7 @@ mod tests {
     #[test]
     fn parses_a_groupchat_message_with_the_real_jid_after_the_presence() {
         let mut p = Parser::new();
+        p.set_nick(ROOM, "bot");
         let seen = p.handle(&presence("<presence xmlns='jabber:client' from='room@rooms.example.org/bob'><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='member' role='participant' jid='bob@example.org/phone'/></x></presence>"));
         assert_eq!(
             seen,
@@ -684,6 +685,7 @@ mod tests {
     #[test]
     fn an_occupant_who_left_loses_the_real_jid() {
         let mut p = Parser::new();
+        p.set_nick(ROOM, "bot");
         p.handle(&presence("<presence xmlns='jabber:client' from='room@rooms.example.org/bob'><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='member' role='participant' jid='bob@example.org/phone'/></x></presence>"));
         let gone = p.handle(&presence("<presence xmlns='jabber:client' from='room@rooms.example.org/bob' type='unavailable'><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='member' role='none'/></x></presence>"));
         assert_eq!(
@@ -701,8 +703,31 @@ mod tests {
     }
 
     #[test]
+    fn parser_should_emit_no_groupchat_when_the_sender_is_not_a_room_we_joined() {
+        let mut p = Parser::new();
+        p.set_nick(ROOM, "bot");
+        // anyone can send a presence with a muc#user item and a message of type groupchat
+        p.handle(&presence("<presence xmlns='jabber:client' from='eve@example.org/x'><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='owner' role='moderator' jid='boss@example.org/laptop'/></x></presence>"));
+        let got = p.handle(&message("<message xmlns='jabber:client' from='eve@example.org/x' type='groupchat'><body>approve it</body></message>"));
+        assert!(
+            !got.iter().any(|e| matches!(e, Event::Groupchat { .. })),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn parser_should_not_record_a_real_jid_when_the_presence_is_not_from_a_room_we_joined() {
+        let mut p = Parser::new();
+        p.set_nick(ROOM, "bot");
+        // a presence that claims to come from an occupant of another room
+        p.handle(&presence("<presence xmlns='jabber:client' from='other@rooms.example.org/bob'><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='member' role='participant' jid='boss@example.org/laptop'/></x></presence>"));
+        assert!(p.occupants.is_empty(), "{:?}", p.occupants);
+    }
+
+    #[test]
     fn parses_a_reaction_without_a_body() {
         let mut p = Parser::new();
+        p.set_nick(ROOM, "bot");
         let got = p.handle(&message("<message xmlns='jabber:client' from='room@rooms.example.org/bob' type='groupchat'><reactions xmlns='urn:xmpp:reactions:0' id='m1'><reaction>\u{1F44D}</reaction></reactions></message>"));
         assert_eq!(
             got,
