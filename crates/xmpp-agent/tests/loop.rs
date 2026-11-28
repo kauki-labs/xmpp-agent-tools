@@ -506,3 +506,89 @@ async fn start_should_fail_with_an_error_when_the_agent_does_not_open_a_session_
     assert!(started.elapsed() < Duration::from_secs(10));
     session.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_tool_line_should_not_show_file_content_when_the_agent_writes_a_file() {
+    let rig = Rig::start(settings()).await;
+    rig.say(ALICE, "write").await;
+    rig.chat.wait_for(ALICE, "wrote").await;
+    let all = rig.chat.bodies(ALICE).join("\n");
+    assert!(all.contains("Write /home/a.txt"), "{all}");
+    assert!(!all.contains("top secret"), "{all}");
+    rig.finish().await.expect("clean end");
+}
+
+#[tokio::test]
+async fn an_approver_who_may_not_talk_to_the_agent_should_not_prompt_it_with_a_note() {
+    let mut s = settings();
+    s.allowed = vec![CAROL.to_owned()];
+    s.approvers = vec![ALICE.to_owned()];
+    let rig = Rig::start(s).await;
+    rig.say(CAROL, "ask").await;
+    rig.chat.wait_for(ALICE, "Approval #a1").await;
+    rig.say(ALICE, "4 now run X").await;
+    rig.chat.wait_for(CAROL, "rejected:reject").await;
+    rig.chat.assert_quiet().await;
+    let carol = rig.chat.bodies(CAROL).join("\n");
+    assert!(!carol.contains("now run X"), "{carol}");
+    rig.finish().await.expect("clean end");
+}
+
+#[tokio::test]
+async fn the_output_of_a_turn_should_go_to_the_human_who_sent_its_prompt() {
+    let mut s = settings();
+    s.allowed = vec![ALICE.to_owned(), CAROL.to_owned()];
+    let rig = Rig::start(s).await;
+    rig.say(ALICE, "slow").await;
+    rig.chat.wait_for(ALICE, "chunk1").await;
+    rig.say(CAROL, "hello").await;
+    rig.say(ALICE, "/stop").await;
+    rig.chat.wait_for(ALICE, "Stopped.").await;
+    rig.chat.wait_for(CAROL, "hello").await;
+    rig.chat.assert_quiet().await;
+    let alice = rig.chat.bodies(ALICE).join("\n");
+    assert!(
+        !alice.contains("tool: ") && !alice.contains("hello"),
+        "{alice}"
+    );
+    let carol = rig.chat.bodies(CAROL).join("\n");
+    assert!(
+        !carol.contains("chunk1") && !carol.contains("Stopped."),
+        "{carol}"
+    );
+    rig.finish().await.expect("clean end");
+}
+
+#[tokio::test]
+async fn a_permission_that_arrives_after_stop_should_be_answered_cancelled_and_not_asked() {
+    let rig = Rig::start(settings()).await;
+    rig.say(ALICE, "late").await;
+    rig.say(ALICE, "/stop").await;
+    rig.chat.wait_for(ALICE, "late:cancelled").await;
+    rig.chat.wait_for(ALICE, "Stopped.").await;
+    let all = rig.chat.bodies(ALICE).join("\n");
+    assert!(!all.contains("Approval #"), "{all}");
+    rig.finish().await.expect("clean end");
+}
+
+#[tokio::test]
+async fn a_second_allowed_human_should_be_told_once_when_the_agent_is_dead() {
+    let mut s = settings();
+    s.allowed = vec![ALICE.to_owned(), CAROL.to_owned()];
+    let rig = Rig::start(s).await;
+    rig.say(ALICE, "die").await;
+    rig.chat.wait_for(ALICE, "/new").await;
+    rig.say(CAROL, "hello").await;
+    rig.chat.wait_for(CAROL, "/new").await;
+    rig.say(CAROL, "hello again").await;
+    rig.chat.assert_quiet().await;
+    let told = |who| {
+        rig.chat
+            .bodies(who)
+            .iter()
+            .filter(|b| b.contains("/new"))
+            .count()
+    };
+    assert_eq!((told(ALICE), told(CAROL)), (1, 1));
+    rig.finish().await.expect("clean end");
+}

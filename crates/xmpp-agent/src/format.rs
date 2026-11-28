@@ -187,6 +187,30 @@ mod text {
     }
 
     #[test]
+    fn tool_line_should_show_only_the_title_when_the_tool_is_an_acp_title() {
+        let line = tool_line(
+            "Write /home/a.txt",
+            &json!({"file_path": "/home/a.txt", "content": "top secret body", "old_string": "also secret"}),
+        );
+        assert_eq!(line, "tool: Write /home/a.txt");
+    }
+
+    #[test]
+    fn tool_line_should_redact_and_cut_the_title_when_the_title_is_unknown() {
+        let title = format!(
+            "Run curl -H 'Authorization: Bearer abcdef0123456789xyz' {}",
+            "x".repeat(2000)
+        );
+        let line = tool_line(&title, &json!({}));
+        assert!(!line.contains("abcdef0123456789xyz"), "{line}");
+        assert!(
+            line.chars().count() <= TOOL_LINE_MAX_CHARS + "tool: ".len(),
+            "{}",
+            line.chars().count()
+        );
+    }
+
+    #[test]
     fn tool_line_should_not_show_file_content_when_the_tool_writes_a_file() {
         let line = tool_line(
             "Write",

@@ -108,6 +108,44 @@ fn turn(id: &Value, prompt: &str, rx: &Receiver<Value>) {
                 }
             }
         }
+        "write" => {
+            update(
+                json!({"sessionUpdate":"tool_call","toolCallId":"t3","title":"Write /home/a.txt","kind":"edit","status":"pending","rawInput":{"file_path":"/home/a.txt","content":"top secret body"}}),
+            );
+            text("wrote");
+        }
+        // Waits for a cancel, then asks for a permission: a request that arrives after /stop.
+        "late" => {
+            loop {
+                let Some(m) = next(rx, Duration::from_secs(30)) else {
+                    std::process::exit(1)
+                };
+                if m["method"] == "session/cancel" {
+                    break;
+                }
+            }
+            send(
+                json!({"jsonrpc":"2.0","id":101,"method":"session/request_permission","params":{
+                "sessionId":"fake-1",
+                "toolCall":{"toolCallId":"t4","title":"touch late.txt","kind":"execute","rawInput":{"command":"touch late.txt"}},
+                "options":[
+                    {"optionId":"allow","name":"Allow","kind":"allow_once"},
+                    {"optionId":"reject","name":"Reject","kind":"reject_once"}]}}),
+            );
+            loop {
+                let Some(m) = next(rx, Duration::from_secs(30)) else {
+                    std::process::exit(1)
+                };
+                if m["id"] == 101 {
+                    text(&format!(
+                        "late:{}",
+                        m["result"]["outcome"]["outcome"].as_str().unwrap_or("none")
+                    ));
+                    break;
+                }
+            }
+            stop = "cancelled";
+        }
         "die" => {
             eprintln!("boom");
             std::process::exit(3);
