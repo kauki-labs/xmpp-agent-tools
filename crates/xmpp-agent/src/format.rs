@@ -18,7 +18,7 @@ pub const HELP: &str = "Commands: /new starts a fresh session, /stop cancels the
 
 /// One short line for a tool call: the redacted description, never the tool's output.
 ///
-/// Only a Claude Code tool name (`Bash`, `Write`...) gets its input described. An ACP title ("Run ls", "Write /home/u/a.txt") is
+/// Only a Claude Code tool name (`Bash`, `Write`...) gets its input described. An ACP title ("Run ls", "Write /home/user/a.txt") is
 /// shown as the title alone: for any other tool the input has no known safe fields, so none of its values are printed.
 pub fn tool_line(title: &str, raw_input: &Value) -> String {
     const KNOWN: [&str; 10] = [
@@ -208,10 +208,10 @@ mod text {
     #[test]
     fn tool_line_should_show_only_the_title_when_the_tool_is_an_acp_title() {
         let line = tool_line(
-            "Write /home/a.txt",
-            &json!({"file_path": "/home/a.txt", "content": "top secret body", "old_string": "also secret"}),
+            "Write /home/user/a.txt",
+            &json!({"file_path": "/home/user/a.txt", "content": "top secret body", "old_string": "also secret"}),
         );
-        assert_eq!(line, "tool: Write /home/a.txt");
+        assert_eq!(line, "tool: Write /home/user/a.txt");
     }
 
     #[test]

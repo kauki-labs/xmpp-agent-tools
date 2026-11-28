@@ -118,7 +118,7 @@ fn turn(id: &Value, prompt: &str, rx: &Receiver<Value>) {
         }
         "write" => {
             update(
-                json!({"sessionUpdate":"tool_call","toolCallId":"t3","title":"Write /home/a.txt","kind":"edit","status":"pending","rawInput":{"file_path":"/home/a.txt","content":"top secret body"}}),
+                json!({"sessionUpdate":"tool_call","toolCallId":"t3","title":"Write /home/user/a.txt","kind":"edit","status":"pending","rawInput":{"file_path":"/home/user/a.txt","content":"top secret body"}}),
             );
             text("wrote");
         }

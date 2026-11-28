@@ -513,7 +513,7 @@ async fn a_tool_line_should_not_show_file_content_when_the_agent_writes_a_file()
     rig.say(ALICE, "write").await;
     rig.chat.wait_for(ALICE, "wrote").await;
     let all = rig.chat.bodies(ALICE).join("\n");
-    assert!(all.contains("Write /home/a.txt"), "{all}");
+    assert!(all.contains("Write /home/user/a.txt"), "{all}");
     assert!(!all.contains("top secret"), "{all}");
     rig.finish().await.expect("clean end");
 }
