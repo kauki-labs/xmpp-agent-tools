@@ -36,6 +36,18 @@ fn parses_an_error_response() {
 }
 
 #[test]
+fn a_null_error_beside_a_result_is_a_success() {
+    let m = parse_message(r#"{"jsonrpc":"2.0","id":5,"result":{"ok":true},"error":null}"#).unwrap();
+    assert_eq!(
+        m,
+        Incoming::Response {
+            id: 5,
+            result: Ok(json!({"ok": true}))
+        }
+    );
+}
+
+#[test]
 fn parses_a_notification() {
     let m =
         parse_message(r#"{"jsonrpc":"2.0","method":"session/update","params":{"a":1}}"#).unwrap();

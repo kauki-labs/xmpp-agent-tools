@@ -4,10 +4,19 @@
 //! - `ask`: a permission request; the text chunk reports the outcome (`allowed:<id>`, `rejected:<id>` or `denied` for a cancelled outcome), then `end_turn`
 //! - `slow`: text chunks until `session/cancel`, then `stopReason: cancelled`
 //! - `die`: write to stderr and exit with status 3
+//! - `badperm`: a permission request without options; the text chunk is `denied` if the adapter answered with a cancelled outcome
+//! - `unknownreq`: a request for `fs/read_text_file`; the text chunk is `err:<code>` of the adapter's answer
+//! - `strid`: a request with the string id `"abc"`; the text chunk is `err:<code>` of the answer carrying that id
+//! - `badbytes`: a stdout line and a stderr line that are not UTF-8, then the text chunk `after`
+//! - `longline`: a text chunk of 9 MiB (one stdout line, valid JSON), then the text chunk `after`
+//! - `grandchild`: a `sh` child that appends a line to the file in `XAT_BEAT` every 100 ms for 10 s (a wrapper's grandchild)
+//!
+//! A `session/cancel` while a permission is pending only ends the turn once the cancelled outcome arrives (ACP requires it).
 //!
 //! `session/new` answers `fake-1` and sends two commands; `session/load` knows only `fake-1` and replays two updates.
 
 use std::io::{BufRead, Write};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
@@ -41,6 +50,22 @@ fn next(rx: &Receiver<Value>, wait: Duration) -> Option<Value> {
     }
 }
 
+/// The reply to our request `id`; the agent gives up (exit 1) if none comes.
+fn reply_to(rx: &Receiver<Value>, id: &Value) -> Value {
+    loop {
+        let Some(m) = next(rx, Duration::from_secs(5)) else {
+            std::process::exit(1)
+        };
+        if m["id"] == *id && m.get("method").is_none() {
+            return m;
+        }
+    }
+}
+
+fn text_of_error(m: &Value) -> String {
+    format!("err:{}", m["error"]["code"])
+}
+
 fn turn(id: &Value, prompt: &str, rx: &Receiver<Value>) {
     let mut stop = "end_turn";
     match prompt {
@@ -66,12 +91,21 @@ fn turn(id: &Value, prompt: &str, rx: &Receiver<Value>) {
                     {"optionId":"allow","name":"Allow","kind":"allow_once"},
                     {"optionId":"reject","name":"Reject","kind":"reject_once"}]}}),
             );
+            let mut cancel_seen = false;
             loop {
-                let Some(m) = next(rx, Duration::from_secs(30)) else {
+                let Some(m) = next(rx, Duration::from_secs(5)) else {
                     std::process::exit(1)
                 };
                 if m["id"] == 100 {
                     let o = &m["result"]["outcome"];
+                    if cancel_seen {
+                        // The client cancelled the turn: the pending permission must be answered as cancelled.
+                        if o["outcome"] == "cancelled" {
+                            stop = "cancelled";
+                            break;
+                        }
+                        std::process::exit(1);
+                    }
                     match o["outcome"].as_str() {
                         Some("selected") => {
                             let id = o["optionId"].as_str().unwrap();
@@ -87,10 +121,63 @@ fn turn(id: &Value, prompt: &str, rx: &Receiver<Value>) {
                     break;
                 }
                 if m["method"] == "session/cancel" {
-                    stop = "cancelled";
-                    break;
+                    cancel_seen = true;
                 }
             }
+        }
+        "badperm" => {
+            send(
+                json!({"jsonrpc":"2.0","id":101,"method":"session/request_permission","params":{
+                "sessionId":"fake-1","toolCall":{"toolCallId":"t3","title":"no options"}}}),
+            );
+            let m = reply_to(rx, &json!(101));
+            text(if m["result"]["outcome"]["outcome"] == "cancelled" {
+                "denied"
+            } else {
+                "not denied"
+            });
+        }
+        "unknownreq" => {
+            send(
+                json!({"jsonrpc":"2.0","id":102,"method":"fs/read_text_file","params":{"sessionId":"fake-1","path":"/x"}}),
+            );
+            text(&text_of_error(&reply_to(rx, &json!(102))));
+        }
+        "strid" => {
+            send(
+                json!({"jsonrpc":"2.0","id":"abc","method":"session/request_permission","params":{
+                "sessionId":"fake-1","toolCall":{"toolCallId":"t4","title":"string id"},"options":[]}}),
+            );
+            text(&text_of_error(&reply_to(rx, &json!("abc"))));
+        }
+        "badbytes" => {
+            let mut out = std::io::stdout().lock();
+            out.write_all(&[0xff, 0xfe, b'\n']).unwrap();
+            out.flush().unwrap();
+            drop(out);
+            let mut err = std::io::stderr().lock();
+            err.write_all(&[0xff, 0xfe, b'\n']).unwrap();
+            err.flush().unwrap();
+            drop(err);
+            text("after");
+        }
+        "longline" => {
+            text(&"x".repeat(9 * 1024 * 1024));
+            text("after");
+        }
+        "grandchild" => {
+            let file = std::env::var("XAT_BEAT").expect("XAT_BEAT");
+            Command::new("sh")
+                .arg("-c")
+                .arg("i=0; while [ $i -lt 100 ]; do echo x >> \"$1\"; i=$((i+1)); sleep 0.1; done")
+                .arg("beat")
+                .arg(file)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            text("started");
         }
         "slow" => {
             let mut n = 0;
