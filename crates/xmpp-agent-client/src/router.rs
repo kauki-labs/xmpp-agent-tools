@@ -223,12 +223,8 @@ pub fn route(text: &str, harness_commands: &[&str], terminal_commands: &[&str]) 
     if token.is_empty() {
         return rejected(Reason::Unknown, "", Vec::new());
     }
-    // Python slices the unstripped body by the token's length in characters; the token is ASCII, so that is its byte length,
-    // but leading whitespace can be wider. Skipping chars keeps the quirk: "/ mode plan" gives the args "e plan".
-    let rest = body
-        .char_indices()
-        .nth(token.len())
-        .map_or("", |(i, _)| &body[i..]);
+    // The token is ASCII and starts the body once its leading whitespace is gone, so its byte length is the offset.
+    let rest = &body.trim_start_matches(is_py_space)[token.len()..];
     let args = py_strip(rest);
     let lowered = token.to_ascii_lowercase();
     if LOCAL_COMMANDS.contains(&lowered.as_str()) {
@@ -523,15 +519,27 @@ mod tests {
     }
 
     #[test]
-    fn leading_space_after_the_slash_shifts_the_args_like_python() {
-        // Python slices the unstripped body by the token length, so each leading space eats one char of the args.
-        assert_eq!(r("/ mode plan"), local("mode", "e plan"));
-        assert_eq!(r("/\u{3000}mode plan"), local("mode", "e plan"));
-        assert_eq!(r("/\u{1c}mode x"), local("mode", "e x"));
+    fn a_space_after_the_prefix_should_not_corrupt_the_args() {
+        assert_eq!(r("/ mode plan"), local("mode", "plan"));
+        assert_eq!(r("/\u{3000}mode plan"), local("mode", "plan"));
+        assert_eq!(r("/\u{1c}mode x"), local("mode", "x"));
+        assert_eq!(r("// simplify x"), harness("simplify", "x", "/simplify x"));
+        assert_eq!(r("/  simplify x"), harness("simplify", "x", "/simplify x"));
+    }
+
+    #[test]
+    fn a_terminal_command_should_be_rejected_before_the_harness_check() {
+        let terminal = ["doctor"];
+        let harness_names = ["doctor", "simplify"];
         assert_eq!(
-            r("/ simplify x"),
-            harness("simplify", "y x", "/simplify y x")
+            route("/doctor", &harness_names, &terminal),
+            rejected(Reason::Interactive, "doctor", &[])
         );
+    }
+
+    #[test]
+    fn a_local_command_should_win_over_a_terminal_command_of_the_same_name() {
+        assert_eq!(route("/stop", &HARNESS, &["stop"]), local("stop", ""));
     }
 
     #[test]

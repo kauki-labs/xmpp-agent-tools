@@ -79,7 +79,7 @@ pub enum ConfigError {
     Missing(&'static str),
     /// The `--config` file cannot be read or parsed. The text holds no secret.
     File(String),
-    /// The rights service URL is not an `http://` or `https://` URL.
+    /// The rights service URL is not `https://`, or `http://` to a loopback host.
     Url,
 }
 
@@ -88,7 +88,9 @@ impl fmt::Display for ConfigError {
         match self {
             Self::Missing(name) => write!(f, "missing setting: set {name} or use --config"),
             Self::File(text) => write!(f, "cannot use the config file: {text}"),
-            Self::Url => f.write_str("the rights service URL must start with http:// or https://"),
+            Self::Url => f.write_str(
+                "the rights service URL must start with https:// (http:// only for 127.0.0.1, ::1 or localhost)",
+            ),
         }
     }
 }
@@ -106,6 +108,8 @@ pub enum RoomsError {
     Config(ConfigError),
     /// The rights service refused or failed.
     Service(ServiceError),
+    /// The MCP server stopped or could not start.
+    Mcp(String),
 }
 
 impl fmt::Display for RoomsError {
@@ -117,11 +121,19 @@ impl fmt::Display for RoomsError {
             Self::Validation(e) => e.fmt(f),
             Self::Config(e) => e.fmt(f),
             Self::Service(e) => e.fmt(f),
+            Self::Mcp(text) => write!(f, "mcp server stopped: {text}"),
         }
     }
 }
 
 impl std::error::Error for RoomsError {}
+
+impl RoomsError {
+    /// The MCP server stopped or could not start. This is a runtime failure, not a bad setting.
+    pub fn serve_failed(cause: &dyn fmt::Display) -> Self {
+        Self::Mcp(cause.to_string())
+    }
+}
 
 impl From<ValidationError> for RoomsError {
     fn from(e: ValidationError) -> Self {
@@ -157,5 +169,17 @@ mod display {
                 .to_string()
                 .contains("409")
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serve_failed_should_not_be_a_config_error_when_the_server_stops() {
+        let error = RoomsError::serve_failed(&"broken pipe");
+        assert!(!matches!(error, RoomsError::Config(_)), "{error:?}");
+        assert_eq!(error.to_string(), "mcp server stopped: broken pipe");
     }
 }

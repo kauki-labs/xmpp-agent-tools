@@ -40,9 +40,7 @@ fn run(cli: &Cli) -> Result<String, RoomsError> {
 
 /// Serve MCP on stdio until the client closes it. Stdout carries the protocol only; nothing else writes to it.
 fn serve(server: app::Server) -> Result<String, RoomsError> {
-    let failed = |e: &dyn std::fmt::Display| {
-        RoomsError::Config(ConfigError::File(format!("mcp server stopped: {e}")))
-    };
+    let failed = |e: &dyn std::fmt::Display| RoomsError::serve_failed(e);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

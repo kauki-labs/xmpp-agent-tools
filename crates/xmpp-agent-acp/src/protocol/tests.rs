@@ -36,6 +36,34 @@ fn parses_an_error_response() {
 }
 
 #[test]
+fn errors_display_what_went_wrong() {
+    assert_eq!(Error::Protocol("x".into()).to_string(), "protocol: x");
+    assert_eq!(
+        Error::Rpc {
+            code: -32002,
+            message: "gone".into()
+        }
+        .to_string(),
+        "agent error -32002: gone"
+    );
+    assert_eq!(Error::Exited.to_string(), "the agent has exited");
+    let io = Error::Io(std::io::Error::other("disk"));
+    assert_eq!(io.to_string(), "io: disk");
+}
+
+#[test]
+fn a_null_error_beside_a_result_is_a_success() {
+    let m = parse_message(r#"{"jsonrpc":"2.0","id":5,"result":{"ok":true},"error":null}"#).unwrap();
+    assert_eq!(
+        m,
+        Incoming::Response {
+            id: 5,
+            result: Ok(json!({"ok": true}))
+        }
+    );
+}
+
+#[test]
 fn parses_a_notification() {
     let m =
         parse_message(r#"{"jsonrpc":"2.0","method":"session/update","params":{"a":1}}"#).unwrap();
@@ -65,11 +93,31 @@ fn parses_a_request_from_the_agent() {
 }
 
 #[test]
-fn rejects_garbage_and_non_numeric_ids() {
+fn rejects_garbage_and_a_response_with_a_non_numeric_id() {
     assert!(parse_message("not json").is_err());
     assert!(parse_message(r#"{"jsonrpc":"2.0"}"#).is_err());
-    assert!(parse_message(r#"{"jsonrpc":"2.0","id":"x","method":"m"}"#).is_err());
+    assert!(parse_message(r#"{"jsonrpc":"2.0","id":"x","result":{}}"#).is_err());
     assert!(parse_message(r#"{"jsonrpc":"2.0","id":1}"#).is_err());
+}
+
+#[test]
+fn a_request_with_a_string_or_fractional_id_is_a_bad_request_that_keeps_the_id() {
+    for id in [json!("x"), json!(1.5), json!(-1)] {
+        let line = json!({"jsonrpc": "2.0", "id": id, "method": "m"}).to_string();
+        assert_eq!(parse_message(&line).unwrap(), Incoming::BadRequest { id });
+    }
+}
+
+#[test]
+fn an_error_response_echoes_any_kind_of_id() {
+    assert_eq!(
+        error_response(json!("abc"), -32600, "bad id"),
+        json!({"jsonrpc": "2.0", "id": "abc", "error": {"code": -32600, "message": "bad id"}})
+    );
+    assert_eq!(
+        error_response(7u64, -32601, "nope"),
+        json!({"jsonrpc": "2.0", "id": 7, "error": {"code": -32601, "message": "nope"}})
+    );
 }
 
 #[test]

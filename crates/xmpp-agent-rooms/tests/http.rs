@@ -286,7 +286,7 @@ fn rooms_should_use_the_flag_when_the_environment_grants_nothing() -> anyhow_fre
 #[rstest]
 #[case(r#"{"error": "bad \u0074ok-7d3f9a1c5e rejected"}"#)]
 #[case(r#"{"error": "bad t\u006fk-7d3f9a1c5e"}"#)]
-#[case(r#"{"error": "bad token\u003dabc"}"#)]
+#[case(r#"{"error": "bad tok\u002d7d3f9a1c5e"}"#)]
 fn actions_should_not_show_the_token_when_the_service_echoes_it_json_escaped(#[case] body: &str) {
     let fake = Fake::always(400, body);
     let error = fake.rooms().run(&create("lab")).expect_err("400");
