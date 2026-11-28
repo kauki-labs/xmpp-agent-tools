@@ -91,6 +91,16 @@ enum Pending {
     },
 }
 
+impl Pending {
+    /// The caller stopped waiting (it timed out): the answer has nobody to go to.
+    fn abandoned(&self) -> bool {
+        match self {
+            Pending::Iq(reply) => reply.is_closed(),
+            Pending::History { reply, .. } => reply.is_closed(),
+        }
+    }
+}
+
 enum Cmd {
     Send(Stanza, Reply<()>),
     /// `scope` is the bare JID the result messages must come from; `None` means our own account.
@@ -368,6 +378,8 @@ impl Actor {
         mut fatal: mpsc::UnboundedReceiver<Error>,
     ) {
         let mut done = None;
+        // reported once as `Disconnected`, and only after a first session: before one, `connect` reports the failure
+        let mut reason = Some(String::from("closed"));
         loop {
             tokio::select! {
                 cmd = cmds.recv() => match cmd {
@@ -377,8 +389,8 @@ impl Actor {
                 },
                 Some(err) = fatal.recv() => {
                     match self.ready.take() {
-                        Some(ready) => { let _ = ready.send(Err(err)); }
-                        None => self.emit(Event::Disconnected(err.to_string())).await,
+                        Some(ready) => { let _ = ready.send(Err(err)); reason = None; }
+                        None => reason = Some(err.to_string()),
                     }
                     break;
                 }
@@ -389,8 +401,10 @@ impl Actor {
             }
         }
         let _ = timeout(Duration::from_secs(3), self.stream.close()).await;
-        if self.ready.is_none() {
-            let _ = self.events.send(Event::Disconnected("closed".into())).await;
+        if self.ready.is_none()
+            && let Some(reason) = reason
+        {
+            let _ = self.events.send(Event::Disconnected(reason)).await;
         }
         if let Some(d) = done {
             let _ = d.send(());
@@ -416,6 +430,7 @@ impl Actor {
                 });
             }
             Cmd::Iq(iq, mut pending, scope) => {
+                self.pending.retain(|_, (_, p)| !p.abandoned());
                 if let Pending::History { scope: s, .. } = &mut pending {
                     *s = scope.unwrap_or_else(|| self.own_bare.clone());
                 }
@@ -427,6 +442,7 @@ impl Actor {
                 let Ok(presence) = stanza::join(&room, &nick) else {
                     return;
                 };
+                self.joins.retain(|_, reply| !reply.is_closed());
                 self.parser.set_nick(&room, &nick);
                 self.rooms.insert(room.clone(), nick.clone());
                 self.joins.insert((room, nick), reply);
@@ -444,6 +460,8 @@ impl Actor {
         match item {
             StreamItem::Stream(StreamEvent::Reset { bound_jid, .. }) => {
                 self.own_bare = bound_jid.to_bare().to_string();
+                // a new session: the rooms are joined anew and their occupants announced again
+                self.parser.clear_occupants();
                 // Requests of the old session will never be answered; dropping them reports `Disconnected` to their callers.
                 self.pending.clear();
                 self.queue(Stanza::Presence(stanza::initial_presence()))
@@ -494,6 +512,19 @@ impl Actor {
                         let _ = reply.send(result.map_err(Error::Server));
                     }
                 }
+                // a refused join, waited for or sent after a reconnect, is not sent again
+                let refused: Vec<_> = self
+                    .rooms
+                    .iter()
+                    .filter(|(room, nick)| {
+                        matches!(stanza::join_result(&p, room, nick), Some(Err(_)))
+                    })
+                    .map(|(room, _)| room.clone())
+                    .collect();
+                for room in refused {
+                    self.rooms.remove(&room);
+                    self.parser.forget(&room);
+                }
                 for ev in self.parser.handle(&Stanza::Presence(p)) {
                     self.emit(ev).await;
                 }
@@ -502,9 +533,9 @@ impl Actor {
     }
 
     /// Keep an archive result only for a pending query and only from the account or room that was asked: anyone else could
-    /// otherwise write into the history.
+    /// otherwise write into the history. The sender must be exactly that JID: a room occupant shares the room's bare JID.
     fn archive_result(&mut self, m: &Message, queryid: &str, entry: Archived) {
-        let sender = m.from.as_ref().map(|f| f.to_bare().to_string());
+        let sender = m.from.as_ref().map(ToString::to_string);
         for (_, p) in self.pending.values_mut() {
             if let Pending::History {
                 queryid: q,

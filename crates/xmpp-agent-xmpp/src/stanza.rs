@@ -262,6 +262,7 @@ pub fn join_result(p: &Presence, room: &str, nick: &str) -> Option<Result<(), St
 }
 
 /// The reply to an iq the server sent us: an empty result to a ping, an error to every other get or set, nothing to a result.
+/// A request without `from` comes from our own account and is answered without `to` (RFC 6120 8.1.2.1, 8.2.3).
 pub fn iq_reply(iq: &Iq) -> Option<Iq> {
     let (from, id, payload) = match iq {
         Iq::Get {
@@ -272,17 +273,26 @@ pub fn iq_reply(iq: &Iq) -> Option<Iq> {
         } => (from, id, payload),
         _ => return None,
     };
-    let to = from.clone()?;
-    if payload.is("ping", "urn:xmpp:ping") {
-        return Some(Iq::empty_result(to, id.clone()));
-    }
-    let error = StanzaError::new(
-        ErrorType::Cancel,
-        DefinedCondition::ServiceUnavailable,
-        "en",
-        "",
-    );
-    Some(Iq::from_error(id.clone(), error).with_to(to))
+    let reply = if payload.is("ping", "urn:xmpp:ping") {
+        Iq::Result {
+            from: None,
+            to: None,
+            id: id.clone(),
+            payload: None,
+        }
+    } else {
+        let error = StanzaError::new(
+            ErrorType::Cancel,
+            DefinedCondition::ServiceUnavailable,
+            "en",
+            "",
+        );
+        Iq::from_error(id.clone(), error)
+    };
+    Some(match from {
+        Some(to) => reply.with_to(to.clone()),
+        None => reply,
+    })
 }
 
 /// Turns incoming stanzas into events and remembers the room state that needs: our nick per room and the real JID per occupant.
@@ -306,6 +316,17 @@ impl Parser {
             self.nicks
                 .insert(us.to_bare().to_string(), nick.to_string());
         }
+    }
+
+    /// Forget every occupant's real JID: after a new session a nick may belong to someone else until its presence returns.
+    pub fn clear_occupants(&mut self) {
+        self.occupants.clear();
+    }
+
+    /// Forget a room we are no longer in: its messages stop being room messages.
+    pub fn forget(&mut self, room: &str) {
+        self.nicks.remove(room);
+        self.occupants.retain(|(r, _), _| r != room);
     }
 
     pub fn handle(&mut self, stanza: &Stanza) -> Vec<Event> {

@@ -16,6 +16,9 @@ pub use client::{Config, XmppClient};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// A one-to-one message. `from` is the full JID; `replaces` is the id of the message this one corrects (XEP-0308).
+    ///
+    /// Anyone can name any id in `replaces`: before applying a correction, check that it comes from the sender of the
+    /// original message (XEP-0308, business rules).
     Chat {
         from: String,
         id: Option<String>,
@@ -23,7 +26,8 @@ pub enum Event {
         replaces: Option<String>,
     },
     /// A message from a room joined with [`XmppClient::join_room`]. `room` is the room's bare JID as the server sends it
-    /// (casefolded). `real_jid` is known only when the room shows real JIDs and the sender's presence was seen.
+    /// (casefolded). `real_jid` is known only when the room shows real JIDs and the sender's presence was seen. A
+    /// `replaces` must be checked against the sender of the original, as for [`Event::Chat`].
     Groupchat {
         room: String,
         nick: String,
