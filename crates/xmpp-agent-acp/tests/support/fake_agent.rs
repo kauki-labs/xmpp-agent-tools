@@ -9,6 +9,8 @@
 //! - `strid`: a request with the string id `"abc"`; the text chunk is `err:<code>` of the answer carrying that id
 //! - `badbytes`: a stdout line and a stderr line that are not UTF-8, then the text chunk `after`
 //! - `longline`: a text chunk of 9 MiB (one stdout line, valid JSON), then the text chunk `after`
+//! - `bigline`: a text chunk of 7 MiB (under the adapter's limit), then the text chunk `after`
+//! - `noisy`: 30 stderr lines `e01` to `e30`, then exit with status 3
 //! - `grandchild`: a `sh` child that appends a line to the file in `XAT_BEAT` every 100 ms for 10 s (a wrapper's grandchild)
 //!
 //! A `session/cancel` while a permission is pending only ends the turn once the cancelled outcome arrives (ACP requires it).
@@ -164,6 +166,16 @@ fn turn(id: &Value, prompt: &str, rx: &Receiver<Value>) {
         "longline" => {
             text(&"x".repeat(9 * 1024 * 1024));
             text("after");
+        }
+        "bigline" => {
+            text(&"x".repeat(7 * 1024 * 1024));
+            text("after");
+        }
+        "noisy" => {
+            for i in 1..=30 {
+                eprintln!("e{i:02}");
+            }
+            std::process::exit(3);
         }
         "grandchild" => {
             let file = std::env::var("XAT_BEAT").expect("XAT_BEAT");

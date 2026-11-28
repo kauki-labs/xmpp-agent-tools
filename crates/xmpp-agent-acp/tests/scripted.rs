@@ -225,10 +225,7 @@ async fn an_agent_that_exits_yields_exited_with_its_stderr() {
             other => panic!("unexpected {other:?}"),
         }
     }
-    assert!(matches!(
-        s.prompt("hello").await,
-        Err(Error::Exited | Error::Io(_))
-    ));
+    assert!(matches!(s.prompt("hello").await, Err(Error::Exited)));
 }
 
 #[tokio::test]
@@ -386,6 +383,27 @@ async fn a_message_line_over_the_limit_is_skipped_and_reading_goes_on() {
         vec![AgentEvent::Text("after".into()), done("end_turn")]
     );
     s.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_message_line_under_the_limit_is_delivered() {
+    let (s, mut rx) = AcpSession::spawn(cfg()).await.unwrap();
+    s.prompt("bigline").await.unwrap();
+    let events = first_turn(&mut rx).await;
+    assert_eq!(events.len(), 3, "{} events", events.len());
+    assert!(matches!(&events[0], AgentEvent::Text(t) if t.len() == 7 * 1024 * 1024));
+    assert_eq!(events[1], AgentEvent::Text("after".into()));
+    s.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_exit_message_keeps_the_last_twenty_stderr_lines() {
+    let (s, mut rx) = AcpSession::spawn(cfg()).await.unwrap();
+    s.prompt("noisy").await.unwrap();
+    let why = until_exited(&mut rx, Duration::from_secs(10)).await;
+    assert!(why.contains("e30"), "{why}");
+    assert!(why.contains("e11"), "{why}");
+    assert!(!why.contains("e10"), "{why}");
 }
 
 #[tokio::test]

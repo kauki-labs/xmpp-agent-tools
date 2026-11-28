@@ -36,6 +36,22 @@ fn parses_an_error_response() {
 }
 
 #[test]
+fn errors_display_what_went_wrong() {
+    assert_eq!(Error::Protocol("x".into()).to_string(), "protocol: x");
+    assert_eq!(
+        Error::Rpc {
+            code: -32002,
+            message: "gone".into()
+        }
+        .to_string(),
+        "agent error -32002: gone"
+    );
+    assert_eq!(Error::Exited.to_string(), "the agent has exited");
+    let io = Error::Io(std::io::Error::other("disk"));
+    assert_eq!(io.to_string(), "io: disk");
+}
+
+#[test]
 fn a_null_error_beside_a_result_is_a_success() {
     let m = parse_message(r#"{"jsonrpc":"2.0","id":5,"result":{"ok":true},"error":null}"#).unwrap();
     assert_eq!(
