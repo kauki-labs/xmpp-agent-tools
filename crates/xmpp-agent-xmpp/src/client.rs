@@ -4,10 +4,10 @@
 //! the result messages that precede it.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::path::Path;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use futures::StreamExt;
 use tokio::sync::{mpsc, oneshot};
@@ -52,21 +52,31 @@ impl std::fmt::Debug for Config {
     }
 }
 
-/// An id that is unique within this process and unlikely to repeat across restarts.
-fn next_id() -> String {
-    static START: OnceLock<u128> = OnceLock::new();
-    static COUNT: AtomicU64 = AtomicU64::new(0);
-    let start = START.get_or_init(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    });
-    format!("xat-{start:x}-{}", COUNT.fetch_add(1, Ordering::Relaxed))
+/// A random id. An iq answer and an archive result are matched by id, so a guessable one could be answered by anyone.
+fn next_id() -> Result<String, Error> {
+    let r = getrandom::u64()
+        .map_err(|e| Error::Io(std::io::Error::other(format!("random id: {e}"))))?;
+    Ok(format!("xat-{r:016x}"))
 }
 
 /// Refuse an upload slot URL that is not HTTPS (XEP-0363 requires it), except on a loopback host.
-fn check_slot_url(_url: &str) -> Result<(), Error> {
-    Ok(())
+fn check_slot_url(url: &str) -> Result<(), Error> {
+    let refused = || Error::Server(format!("refused upload URL {url:?}: not https"));
+    let parsed = reqwest::Url::parse(url).map_err(|_| refused())?;
+    let loopback = match parsed.host_str() {
+        Some("localhost") => true,
+        Some(host) => host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback()),
+        None => false,
+    };
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" if loopback => Ok(()),
+        _ => Err(refused()),
+    }
 }
 
 type Reply<T> = oneshot::Sender<Result<T, Error>>;
@@ -171,13 +181,13 @@ impl XmppClient {
 
     /// Send a one-to-one message and return its id.
     pub async fn send_chat(&self, to: &str, body: &str) -> Result<String, Error> {
-        let id = next_id();
+        let id = next_id()?;
         self.send_message(stanza::chat(to, &id, body)?).await?;
         Ok(id)
     }
 
     pub async fn send_groupchat(&self, room: &str, body: &str) -> Result<String, Error> {
-        let id = next_id();
+        let id = next_id()?;
         self.send_message(stanza::groupchat(room, &id, body)?)
             .await?;
         Ok(id)
@@ -191,7 +201,7 @@ impl XmppClient {
         replaces_id: &str,
         new_body: &str,
     ) -> Result<String, Error> {
-        let id = next_id();
+        let id = next_id()?;
         self.send_message(stanza::correction(
             to,
             groupchat,
@@ -213,7 +223,7 @@ impl XmppClient {
         self.send_message(stanza::reaction(
             to,
             groupchat,
-            &next_id(),
+            &next_id()?,
             target_id,
             emojis,
         )?)
@@ -222,7 +232,7 @@ impl XmppClient {
 
     /// `active`, `composing`, `paused`, `inactive` or `gone`, to a one-to-one peer.
     pub async fn chat_state(&self, to: &str, state: &str) -> Result<(), Error> {
-        self.send_message(stanza::chat_state(to, &next_id(), state)?)
+        self.send_message(stanza::chat_state(to, &next_id()?, state)?)
             .await
     }
 
@@ -249,7 +259,7 @@ impl XmppClient {
             .ok_or_else(|| Error::InvalidArgument("the path has no file name".into()))?;
         let iq = stanza::slot_request(
             upload_host,
-            &next_id(),
+            &next_id()?,
             name,
             bytes.len() as u64,
             content_type,
@@ -264,6 +274,8 @@ impl XmppClient {
                 .map_err(|e| Error::Server(format!("bad upload slot: {e}")))?,
             _ => return Err(Error::Server("empty upload slot".into())),
         };
+        check_slot_url(&slot.put.url)?;
+        check_slot_url(&slot.get.url)?;
         let http = reqwest::Client::builder()
             .timeout(UPLOAD_TIMEOUT)
             .build()
@@ -298,7 +310,7 @@ impl XmppClient {
         if limit == 0 {
             return Err(Error::InvalidArgument("limit must be at least 1".into()));
         }
-        let (id, queryid) = (next_id(), next_id());
+        let (id, queryid) = (next_id()?, next_id()?);
         let iq = stanza::history_query(&id, &queryid, with, room, limit, before)?;
         let scope = match (room, with) {
             (true, Some(room)) => Some(stanza::bare(room)?),
@@ -336,7 +348,8 @@ struct Actor {
     stream: StanzaStream,
     events: mpsc::Sender<Event>,
     parser: Parser,
-    pending: HashMap<String, Pending>,
+    /// Requests waiting for an answer, by iq id, with the `to` the answer must come from.
+    pending: HashMap<String, (Option<Jid>, Pending)>,
     /// Joins waiting for the room's answer, keyed by room and nick.
     joins: HashMap<(String, String), Reply<()>>,
     /// Rooms to join again after a reconnect: room to nick.
@@ -346,14 +359,6 @@ struct Actor {
     ready: Option<Reply<()>>,
     /// Shared with the connector: cleared once a session is up.
     unconfirmed: login::Unconfirmed,
-}
-
-fn iq_id(iq: &Iq) -> String {
-    match iq {
-        Iq::Get { id, .. } | Iq::Set { id, .. } | Iq::Result { id, .. } | Iq::Error { id, .. } => {
-            id.clone()
-        }
-    }
 }
 
 impl Actor {
@@ -415,7 +420,8 @@ impl Actor {
                 if let Pending::History { scope: s, .. } = &mut pending {
                     *s = scope.unwrap_or_else(|| self.own_bare.clone());
                 }
-                self.pending.insert(iq_id(&iq), pending);
+                self.pending
+                    .insert(iq.id().to_string(), (iq.to().cloned(), pending));
                 self.queue(Stanza::Iq(iq)).await;
             }
             Cmd::Join(room, nick, reply) => {
@@ -500,7 +506,7 @@ impl Actor {
     /// otherwise write into the history.
     fn archive_result(&mut self, m: &Message, queryid: &str, entry: Archived) {
         let sender = m.from.as_ref().map(|f| f.to_bare().to_string());
-        for p in self.pending.values_mut() {
+        for (_, p) in self.pending.values_mut() {
             if let Pending::History {
                 queryid: q,
                 scope,
@@ -516,34 +522,54 @@ impl Actor {
         }
     }
 
-    async fn iq(&mut self, iq: Iq) {
-        if let Some((id, _fin)) = stanza::mam_fin(&iq)
-            && let Some(Pending::History { items, reply, .. }) = self.pending.remove(&id)
-        {
-            let _ = reply.send(Ok(items));
-            return;
+    /// Whether an answer from `from` can be the answer to a request sent to `to`. A request without `to` goes to our own
+    /// account, which answers without `from` or from our bare JID (RFC 6120 10.3.3).
+    fn answers(&self, to: Option<&Jid>, from: Option<&Jid>) -> bool {
+        match (to, from) {
+            (Some(to), Some(from)) => to == from,
+            (None, None) => true,
+            (None, Some(from)) => from.to_string() == self.own_bare,
+            (Some(_), None) => false,
         }
+    }
+
+    async fn iq(&mut self, iq: Iq) {
         match iq {
             Iq::Result { .. } | Iq::Error { .. } => {
-                let id = iq_id(&iq);
-                match (self.pending.remove(&id), iq) {
-                    (Some(Pending::Iq(reply)), iq @ Iq::Result { .. }) => {
+                // anyone can send an iq with a pending id: only the entity that was asked may answer
+                let answered = self
+                    .pending
+                    .get(iq.id())
+                    .is_some_and(|(to, _)| self.answers(to.as_ref(), iq.from()));
+                if !answered {
+                    return;
+                }
+                let Some((_, pending)) = self.pending.remove(iq.id()) else {
+                    return;
+                };
+                match (pending, iq) {
+                    (Pending::History { items, reply, .. }, iq)
+                        if stanza::mam_fin(&iq).is_some() =>
+                    {
+                        let _ = reply.send(Ok(items));
+                    }
+                    (Pending::Iq(reply), iq @ Iq::Result { .. }) => {
                         let _ = reply.send(Ok(iq));
                     }
-                    (Some(Pending::Iq(reply)), Iq::Error { error, .. }) => {
+                    (Pending::Iq(reply), Iq::Error { error, .. }) => {
                         let _ = reply
                             .send(Err(Error::Server(format!("{:?}", error.defined_condition))));
                     }
-                    (Some(Pending::History { reply, .. }), Iq::Error { error, .. }) => {
+                    (Pending::History { reply, .. }, Iq::Error { error, .. }) => {
                         let _ = reply
                             .send(Err(Error::Server(format!("{:?}", error.defined_condition))));
                     }
-                    (Some(Pending::History { reply, .. }), _) => {
+                    (Pending::History { reply, .. }, _) => {
                         let _ = reply.send(Err(Error::Server(
                             "the archive answered without a fin".into(),
                         )));
                     }
-                    _ => {}
+                    (Pending::Iq(_), _) => {}
                 }
             }
             request => {
@@ -666,7 +692,7 @@ mod offline {
     #[test]
     fn next_id_should_end_in_a_random_part_when_called_twice() {
         let tail = |id: &str| id.rsplit('-').next().unwrap_or_default().to_string();
-        let (a, b) = (tail(&next_id()), tail(&next_id()));
+        let (a, b) = (tail(&next_id().unwrap()), tail(&next_id().unwrap()));
         assert_eq!(a.len(), 16, "{a}");
         assert_ne!(a, b);
     }
