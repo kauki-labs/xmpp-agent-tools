@@ -108,6 +108,11 @@ class ProsodyJob(unittest.TestCase):
     def test_the_shell_stops_at_the_first_failure(self):
         self.assertRegex(self.lines[0], r"bash -[a-z]*e[a-z]* ")
 
+    def test_the_dev_shell_does_not_use_the_deprecated_stdenv_platform_flag(self):
+        path = os.path.join(os.path.dirname(__file__), "..", "nix", "xmpp-agent-tools.nix")
+        with open(path, encoding="utf-8") as f:
+            self.assertNotIn("stdenv.isLinux", f.read())
+
 
 class Main(unittest.TestCase):
     def test_writes_github_output_lines(self):
