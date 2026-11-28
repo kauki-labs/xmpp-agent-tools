@@ -585,6 +585,8 @@ impl Actor {
 mod offline {
     use super::*;
     use rstest::rstest;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
     use tokio::sync::oneshot::error::TryRecvError;
     use xmpp_parsers::minidom::Element;
 
@@ -687,6 +689,58 @@ mod offline {
 
         actor.iq(fin("h2", from)).await;
         assert_eq!(matches!(rx.try_recv(), Ok(Ok(_))), resolved);
+    }
+
+    /// A TCP listener that closes every connection at once, so every login fails fast, and counts them.
+    async fn refusing_listener() -> (u16, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let count = accepted.clone();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                count.fetch_add(1, Ordering::SeqCst);
+                drop(socket);
+            }
+        });
+        (port, accepted)
+    }
+
+    #[tokio::test]
+    async fn connector_should_stop_logging_in_when_the_client_is_gone() {
+        let (port, accepted) = refusing_listener().await;
+        let cfg = Config {
+            jid: "bot@example.org".into(),
+            password: "pw".into(),
+            server: Some(("127.0.0.1".into(), port)),
+        };
+        let err = XmppClient::connect(cfg).await.err();
+        assert!(matches!(err, Some(Error::Timeout(_))), "{err:?}");
+        // the client is gone; give its task time to close the stream
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let after_close = accepted.load(Ordering::SeqCst);
+        assert!(after_close > 0, "the listener saw no login");
+        // longer than the longest retry delay: a connector that outlived the stream would log in again
+        tokio::time::sleep(login::MAX_DELAY + Duration::from_secs(5)).await;
+        assert_eq!(accepted.load(Ordering::SeqCst), after_close);
+    }
+
+    #[tokio::test]
+    async fn connect_should_fail_at_once_when_the_jid_has_no_local_part() {
+        let (port, _accepted) = refusing_listener().await;
+        let cfg = Config {
+            jid: "example.org".into(),
+            password: "pw".into(),
+            server: Some(("127.0.0.1".into(), port)),
+        };
+        let started = std::time::Instant::now();
+        let err = XmppClient::connect(cfg).await.err();
+        assert!(matches!(err, Some(Error::InvalidArgument(_))), "{err:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
