@@ -110,7 +110,7 @@ fn prosody_config(dir: &Path, c2s: u16, http: u16, smacks: bool) -> String {
         r#"pidfile = "{d}/prosody.pid"
 data_path = "{d}/data"
 interfaces = {{ "127.0.0.1" }}
-unbound = {{ resolvconf = false }}
+use_libunbound = false
 admins = {{ }}
 modules_enabled = {{ "disco"; "roster"; "saslauth"; "tls"; "ping"; "mam"; "carbons"; {smacks}"csi_simple"; "http" }}
 modules_disabled = {{ "s2s"; "posix" }}
