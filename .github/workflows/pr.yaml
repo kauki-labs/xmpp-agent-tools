@@ -130,8 +130,10 @@ jobs:
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
+      # In the dev shell, not as a flake check: the Nix build sandbox has no resolv.conf and the XMPP client times out there.
       - name: Tests against Prosody
-        run: nix build -L .#checks.x86_64-linux.prosody
+        run: |
+          nix develop -c bash -c 'XAT_TEST_PROSODY_BIN="$(command -v prosody)" cargo test --release --locked --workspace --test prosody'
 
   scrub:
     name: scrub
