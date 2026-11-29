@@ -1,0 +1,480 @@
+//! The command line of `xmpp-agent-provision`: the subcommands, flags and exit codes of the Python provisioner it replaces
+//! (`scripts/xmpp-provision/xmpp_provision.py` of the infra repository), as pure functions over a [`Provisioner`].
+//!
+//! Exit codes: 0 on success; 2 for a usage error, and for a bad `room-create` or `room-assign` argument; 1 for every other failure.
+//! The admin password comes from the environment (`XMPP_ADMIN_PASSWORD`) or a file (`XMPP_ADMIN_PASSWORD_FILE`), never from argv,
+//! and appears in no output and no error.
+
+use std::path::{Path, PathBuf};
+
+use clap::{Parser, Subcommand};
+
+use crate::admin::Admin;
+use crate::error::ProvisionError;
+use crate::names::OrgMembers;
+use crate::ops::Provisioner;
+use crate::secrets::{Secret, Secrets};
+
+/// Per-run XMPP accounts and rooms on Prosody.
+#[derive(Debug, Parser, PartialEq, Eq)]
+#[command(name = "xmpp-agent-provision", version)]
+pub struct Cli {
+    /// The XMPP domain. The admin account is `provisioner@<domain>`.
+    #[arg(long, env = "XMPP_DOMAIN")]
+    pub domain: String,
+    /// Port of the direct-TLS endpoint on the domain's host.
+    #[arg(long, default_value_t = 5223)]
+    pub port: u16,
+    /// JSON file `{"c-suite": [names], "observer": [names]}`: the org members of every sandbox and bot room. Default: `org-groups.json`
+    /// next to the executable. Read only by `create`, `add-bot` and `reconcile`.
+    #[arg(long, env = "XMPP_ORG_GROUPS_FILE")]
+    pub org_groups: Option<PathBuf>,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// A subcommand.
+#[derive(Debug, Subcommand, PartialEq, Eq)]
+pub enum Command {
+    /// A sandbox account that expires. Prints JSON with the JID, the password and the rooms.
+    Create {
+        #[arg(long)]
+        id: String,
+        #[arg(long = "group")]
+        groups: Vec<String>,
+        #[arg(long, default_value_t = 3600, allow_negative_numbers = true)]
+        ttl: i64,
+    },
+    /// An org human account `cs-<name>` or `obs-<name>`, without expiry.
+    AddHuman {
+        #[arg(long, value_parser = ["c-suite", "observer"])]
+        group: String,
+        #[arg(long)]
+        user: String,
+    },
+    /// A bot account `bot-<name>`, a member of those rooms only.
+    AddBot {
+        #[arg(long)]
+        user: String,
+        #[arg(long = "group")]
+        groups: Vec<String>,
+    },
+    /// Make the org members members of those rooms.
+    Reconcile {
+        #[arg(long = "group")]
+        groups: Vec<String>,
+    },
+    /// Remove an agent account from those rooms and delete it.
+    Delete {
+        #[arg(long)]
+        jid: String,
+        #[arg(long = "group")]
+        groups: Vec<String>,
+    },
+    /// Make the room exist. Prints JSON with the room and whether this call created it.
+    RoomCreate {
+        name: String,
+        #[arg(long)]
+        allow_org_prefix: bool,
+    },
+    /// Make an agent account a member of a room, or remove it.
+    RoomAssign {
+        name: String,
+        jid: String,
+        #[arg(long, default_value = "member", value_parser = ["member", "none"])]
+        affiliation: String,
+        #[arg(long)]
+        allow_org_prefix: bool,
+    },
+}
+
+impl Command {
+    /// Whether the command reads the org groups file.
+    pub fn needs_org(&self) -> bool {
+        matches!(
+            self,
+            Self::Create { .. } | Self::AddBot { .. } | Self::Reconcile { .. }
+        )
+    }
+}
+
+/// Run one command. The answer is the JSON line to print, if the command prints one.
+pub async fn run<A: Admin, S: Secrets>(
+    _command: &Command,
+    _prov: &Provisioner<A, S>,
+    _org: &OrgMembers,
+    _now: u64,
+    _domain: &str,
+    _port: u16,
+) -> Result<Option<String>, ProvisionError> {
+    Ok(None)
+}
+
+/// The exit code of a failed command.
+pub fn exit_code(_command: &Command, _error: &ProvisionError) -> u8 {
+    1
+}
+
+/// The org members from the text of the org groups file.
+pub fn load_org(_json: &str, _domain: &str) -> Result<OrgMembers, String> {
+    Err("not implemented".into())
+}
+
+/// The admin password from the environment or a file. `var` reads an environment variable and `read` a file; the error names the
+/// variable, never a value.
+pub fn admin_password(
+    _var: impl Fn(&str) -> Option<String>,
+    _read: impl Fn(&Path) -> std::io::Result<String>,
+) -> Result<Secret, String> {
+    Err("not implemented".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::admin::Affiliation;
+    use crate::fake::{Call, FakeAdmin};
+    use crate::names::org_members;
+    use crate::ops::Site;
+    use crate::secrets::Secret;
+
+    struct Fixed;
+    impl Secrets for Fixed {
+        fn password(&self) -> Secret {
+            Secret::new("pw-fixed-abc")
+        }
+    }
+
+    const DOM: &str = "chat.example.org";
+
+    fn prov() -> Provisioner<FakeAdmin, Fixed> {
+        Provisioner::new(FakeAdmin::default(), Fixed, Site::new(DOM).unwrap())
+    }
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(
+            ["xmpp-agent-provision", "--domain", DOM]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )
+    }
+
+    fn command(args: &[&str]) -> Command {
+        parse(args).unwrap().command
+    }
+
+    async fn out(args: &[&str]) -> Result<Option<String>, ProvisionError> {
+        let org = org_members(&[("c-suite", &["ann"])], DOM).unwrap();
+        run(&command(args), &prov(), &org, 1_000, DOM, 5223).await
+    }
+
+    fn json(line: Option<String>) -> serde_json::Value {
+        serde_json::from_str(&line.expect("a JSON line")).unwrap()
+    }
+
+    // ---- the command line ----
+
+    #[test]
+    fn create_should_default_the_ttl_to_an_hour_and_collect_every_group() {
+        let c = command(&["create", "--id", "a1", "--group", "plans", "--group", "lab"]);
+        assert_eq!(
+            c,
+            Command::Create {
+                id: "a1".into(),
+                groups: vec!["plans".into(), "lab".into()],
+                ttl: 3600
+            }
+        );
+    }
+
+    #[test]
+    fn the_port_should_default_to_5223() {
+        assert_eq!(parse(&["reconcile"]).unwrap().port, 5223);
+        let cli = Cli::try_parse_from([
+            "xmpp-agent-provision",
+            "--domain",
+            DOM,
+            "--port",
+            "5300",
+            "reconcile",
+        ])
+        .unwrap();
+        assert_eq!(cli.port, 5300);
+    }
+
+    #[test]
+    fn room_assign_should_default_the_affiliation_to_member() {
+        let c = command(&["room-assign", "plans", "bot-a@chat.example.org"]);
+        assert_eq!(
+            c,
+            Command::RoomAssign {
+                name: "plans".into(),
+                jid: "bot-a@chat.example.org".into(),
+                affiliation: "member".into(),
+                allow_org_prefix: false
+            }
+        );
+    }
+
+    #[test]
+    fn the_parser_should_refuse_what_the_python_parser_refused() {
+        for args in [
+            &["add-human", "--group", "ceo", "--user", "ann"][..],
+            &["add-human", "--user", "ann"],
+            &[
+                "room-assign",
+                "plans",
+                "bot-a@chat.example.org",
+                "--affiliation",
+                "owner",
+            ],
+            &["room-create"],
+            &["delete"],
+            &["create"],
+            &["nope"],
+            &[],
+        ] {
+            let e = parse(args).unwrap_err();
+            assert_eq!(e.exit_code(), 2, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_negative_ttl_should_parse_and_fail_in_the_operation_like_the_python() {
+        assert!(matches!(
+            command(&["create", "--id", "a1", "--ttl", "-5"]),
+            Command::Create { ttl: -5, .. }
+        ));
+    }
+
+    #[test]
+    fn only_create_add_bot_and_reconcile_read_the_org_file() {
+        assert!(command(&["create", "--id", "a"]).needs_org());
+        assert!(command(&["add-bot", "--user", "a"]).needs_org());
+        assert!(command(&["reconcile"]).needs_org());
+        assert!(!command(&["add-human", "--group", "observer", "--user", "a"]).needs_org());
+        assert!(!command(&["delete", "--jid", "x"]).needs_org());
+        assert!(!command(&["room-create", "a"]).needs_org());
+        assert!(!command(&["room-assign", "a", "b"]).needs_org());
+    }
+
+    // ---- the JSON on stdout ----
+
+    #[tokio::test]
+    async fn create_should_print_the_account_the_rooms_the_expiry_and_the_endpoint() {
+        let v = json(
+            out(&["create", "--id", "a1", "--group", "plans", "--ttl", "600"])
+                .await
+                .unwrap(),
+        );
+        assert_eq!(v["jid"], "sbx-a1-1600@chat.example.org");
+        assert_eq!(v["password"], "pw-fixed-abc");
+        assert_eq!(v["expires_at"], 1600);
+        assert_eq!(
+            v["rooms"],
+            serde_json::json!(["plans@rooms.chat.example.org"])
+        );
+        assert_eq!(v["host"], DOM);
+        assert_eq!(v["port"], 5223);
+    }
+
+    #[tokio::test]
+    async fn add_human_should_print_the_jid_the_password_and_the_endpoint() {
+        let v = json(
+            out(&["add-human", "--group", "observer", "--user", "bob"])
+                .await
+                .unwrap(),
+        );
+        assert_eq!(v["jid"], "obs-bob@chat.example.org");
+        assert_eq!(v["password"], "pw-fixed-abc");
+        assert_eq!(v["host"], DOM);
+        assert_eq!(v["port"], 5223);
+        assert!(v.get("rooms").is_none());
+    }
+
+    #[tokio::test]
+    async fn add_bot_should_print_the_jid_the_password_the_rooms_and_the_endpoint() {
+        let v = json(
+            out(&["add-bot", "--user", "a", "--group", "plans"])
+                .await
+                .unwrap(),
+        );
+        assert_eq!(v["jid"], "bot-a@chat.example.org");
+        assert_eq!(
+            v["rooms"],
+            serde_json::json!(["plans@rooms.chat.example.org"])
+        );
+        assert_eq!(v["host"], DOM);
+    }
+
+    #[tokio::test]
+    async fn room_create_should_print_the_room_and_whether_it_was_created() {
+        let v = json(out(&["room-create", "plans"]).await.unwrap());
+        assert_eq!(
+            v,
+            serde_json::json!({"room": "plans@rooms.chat.example.org", "created": true})
+        );
+    }
+
+    #[tokio::test]
+    async fn the_other_commands_should_print_nothing() {
+        assert_eq!(out(&["reconcile", "--group", "plans"]).await.unwrap(), None);
+        assert_eq!(
+            out(&["room-assign", "plans", "bot-a@chat.example.org"])
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            out(&["delete", "--jid", "bot-a@chat.example.org"])
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn room_assign_none_should_remove_the_membership() {
+        let p = prov();
+        let org = org_members(&[], DOM).unwrap();
+        let c = command(&[
+            "room-assign",
+            "plans",
+            "bot-a@chat.example.org",
+            "--affiliation",
+            "none",
+        ]);
+        run(&c, &p, &org, 0, DOM, 5223).await.unwrap();
+        assert!(matches!(
+            p.admin().calls().last(),
+            Some(Call::Affiliate(_, _, Affiliation::None))
+        ));
+    }
+
+    #[tokio::test]
+    async fn bad_input_should_fail_without_a_call_to_the_admin() {
+        let p = prov();
+        let org = org_members(&[], DOM).unwrap();
+        let c = command(&["room-assign", "plans", "cs-ann@chat.example.org"]);
+        assert!(run(&c, &p, &org, 0, DOM, 5223).await.is_err());
+        assert!(p.admin().calls().is_empty());
+    }
+
+    // ---- exit codes ----
+
+    #[tokio::test]
+    async fn a_bad_room_argument_should_exit_2_and_any_other_failure_1() {
+        let e = out(&["room-create", "Bad Name"]).await.unwrap_err();
+        assert_eq!(exit_code(&command(&["room-create", "Bad Name"]), &e), 2);
+        let e = out(&["room-assign", "plans", "cs-ann@chat.example.org"])
+            .await
+            .unwrap_err();
+        assert_eq!(
+            exit_code(
+                &command(&["room-assign", "plans", "cs-ann@chat.example.org"]),
+                &e
+            ),
+            2
+        );
+        let e = out(&["create", "--id", "a1", "--ttl", "-5"])
+            .await
+            .unwrap_err();
+        assert_eq!(
+            exit_code(&command(&["create", "--id", "a1", "--ttl", "-5"]), &e),
+            1
+        );
+        let admin_down = ProvisionError::Admin(crate::error::AdminError::new("down"));
+        assert_eq!(
+            exit_code(&command(&["room-create", "plans"]), &admin_down),
+            1
+        );
+    }
+
+    // ---- the org file ----
+
+    #[test]
+    fn load_org_should_read_the_groups_in_file_order() {
+        let org = load_org(r#"{"c-suite": ["ann"], "observer": ["bob", "cy"]}"#, DOM).unwrap();
+        assert_eq!(
+            org.as_slice(),
+            [
+                "cs-ann@chat.example.org",
+                "obs-bob@chat.example.org",
+                "obs-cy@chat.example.org"
+            ]
+        );
+    }
+
+    #[test]
+    fn load_org_should_refuse_a_wrong_shape_an_unknown_group_and_a_bad_name() {
+        for bad in [
+            "[]",
+            "not json",
+            r#"{"c-suite": "ann"}"#,
+            r#"{"c-suite": [1]}"#,
+            r#"{"ceo": ["ann"]}"#,
+            r#"{"c-suite": ["A b"]}"#,
+        ] {
+            assert!(load_org(bad, DOM).is_err(), "{bad}");
+        }
+    }
+
+    // ---- the admin password ----
+
+    fn no_file(_: &Path) -> std::io::Result<String> {
+        Err(std::io::Error::other("no file"))
+    }
+
+    #[test]
+    fn the_password_should_come_from_the_environment() {
+        let p = admin_password(
+            |k| (k == "XMPP_ADMIN_PASSWORD").then(|| "pw-env".to_string()),
+            no_file,
+        )
+        .unwrap();
+        assert_eq!(p.expose(), "pw-env");
+    }
+
+    #[test]
+    fn the_password_should_come_from_a_file_without_its_trailing_newline() {
+        let p = admin_password(
+            |k| (k == "XMPP_ADMIN_PASSWORD_FILE").then(|| "/run/secrets/admin".to_string()),
+            |path| {
+                assert_eq!(path, Path::new("/run/secrets/admin"));
+                Ok("pw-file\n".to_string())
+            },
+        )
+        .unwrap();
+        assert_eq!(p.expose(), "pw-file");
+    }
+
+    #[test]
+    fn the_password_should_be_refused_when_missing_empty_or_given_twice() {
+        let both = |k: &str| Some(format!("{k}-value"));
+        assert!(admin_password(|_| None, no_file).is_err());
+        assert!(
+            admin_password(|k| (k == "XMPP_ADMIN_PASSWORD").then(String::new), no_file).is_err()
+        );
+        assert!(admin_password(both, |_| Ok("pw".into())).is_err());
+        assert!(
+            admin_password(
+                |k| (k == "XMPP_ADMIN_PASSWORD_FILE").then(|| "/x".to_string()),
+                |_| Ok("\n".into())
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_password_error_should_not_hold_the_password_or_the_file_text() {
+        let e = admin_password(
+            |k| (k == "XMPP_ADMIN_PASSWORD_FILE").then(|| "/run/secrets/admin".to_string()),
+            |_| Err(std::io::Error::other("secret-text-from-os")),
+        )
+        .unwrap_err();
+        assert!(e.contains("XMPP_ADMIN_PASSWORD_FILE"), "{e}");
+        let e = admin_password(|_| Some("hunter2-xyz".into()), |_| Ok("hunter2-xyz".into()))
+            .unwrap_err();
+        assert!(!e.contains("hunter2-xyz"), "{e}");
+    }
+}

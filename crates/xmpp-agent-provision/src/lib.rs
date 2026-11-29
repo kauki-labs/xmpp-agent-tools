@@ -8,6 +8,7 @@
 //! The port follows `scripts/xmpp-provision/xmpp_provision.py` of the infra repository.
 
 pub mod admin;
+pub mod cli;
 pub mod error;
 pub mod fake;
 pub mod names;
