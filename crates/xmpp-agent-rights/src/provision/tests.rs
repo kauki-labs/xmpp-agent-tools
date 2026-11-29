@@ -48,7 +48,7 @@ fn agent(local: &str) -> AgentJid {
 }
 
 #[tokio::test]
-async fn create_room_should_ensure_the_room_on_the_muc_host() {
+async fn create_room_should_ensure_the_room_on_the_rooms_host() {
     let admin = Arc::new(FakeAdmin::default());
     let created = backend(admin.clone())
         .create_room(&room("lab"))
@@ -57,13 +57,13 @@ async fn create_room_should_ensure_the_room_on_the_muc_host() {
     assert_eq!(
         created,
         Created {
-            room: "lab@muc.chat.example.org".to_owned(),
+            room: "lab@rooms.chat.example.org".to_owned(),
             created: true
         }
     );
     assert_eq!(
         admin.calls(),
-        [Call::Room("lab@muc.chat.example.org".to_owned())]
+        [Call::Room("lab@rooms.chat.example.org".to_owned())]
     );
 }
 
@@ -88,7 +88,7 @@ async fn set_affiliation_should_map_member_and_none() {
         .set_affiliation(&room("lab"), &agent("bot-a1"), Assignable::None)
         .await
         .expect("none");
-    let room_jid = "lab@muc.chat.example.org".to_owned();
+    let room_jid = "lab@rooms.chat.example.org".to_owned();
     let jid = "bot-a1@chat.example.org".to_owned();
     assert_eq!(
         admin.calls(),
@@ -101,7 +101,7 @@ async fn set_affiliation_should_map_member_and_none() {
 
 #[tokio::test]
 async fn create_room_should_fail_with_a_kind_only_when_the_admin_fails() {
-    let admin = Arc::new(FakeAdmin::failing_room("lab@muc.chat.example.org"));
+    let admin = Arc::new(FakeAdmin::failing_room("lab@rooms.chat.example.org"));
     let error = backend(admin)
         .create_room(&room("lab"))
         .await

@@ -4,7 +4,7 @@ use xmpp_parsers::minidom::Element;
 
 use super::*;
 
-const ROOM: &str = "org_control@muc.chat.example.org";
+const ROOM: &str = "org_control@rooms.chat.example.org";
 const NS: &str = "http://jabber.org/protocol/muc#admin";
 
 /// Answers each question from a table keyed by the requested affiliation, and records the questions.
