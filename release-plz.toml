@@ -28,3 +28,8 @@ changelog_path = "CHANGELOG.md"
 name = "xmpp-agent-approvals"
 version_group = "xmpp-agent-tools"
 changelog_path = "CHANGELOG.md"
+
+[[package]]
+name = "xmpp-agent-rights"
+version_group = "xmpp-agent-tools"
+changelog_path = "CHANGELOG.md"

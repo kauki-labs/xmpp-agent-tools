@@ -15,8 +15,8 @@ service checks them again and answers `400` for a violation.
 
 | Input | Rule |
 | ----- | ---- |
-| room name | matches `[a-z0-9_]{1,32}` over the whole string; a name starting with `org_` is refused |
-| member JID | bare: one `@`, a non-empty local part, a non-empty domain, no `/`, no whitespace, no control character |
+| room name | matches `[a-z0-9][a-z0-9_]{0,31}` over the whole string, as the provisioner's `ROOM_RE`; a name starting with `org_` is refused |
+| member JID | bare: one `@`, a non-empty local part, a non-empty domain, no `/`, no whitespace, no control character. The service accepts only agent accounts on its own domain: local part `bot-[a-z0-9]{1,32}` or `sbx-[a-z0-9]{1,40}-[0-9]{1,12}` |
 | affiliation | `member` or `none` only; never `admin` or `owner` |
 
 ## `POST /v1/rooms`
@@ -31,7 +31,7 @@ Response `200`: `{"room": "<name>@<muc host>", "created": true}`. `created` is `
 
 Set the affiliation of one member in a room.
 
-Request body: `{"jid": "<bare jid>", "affiliation": "member"}`. Use `"none"` to remove the member.
+Request body: `{"jid": "<bare jid>", "affiliation": "member"}`. `affiliation` is required (the provisioner CLI defaults to `member`; this API does not). Use `"none"` to remove the member.
 
 Response `200`: exactly `{}`. A `200` with any other body is an error.
 
