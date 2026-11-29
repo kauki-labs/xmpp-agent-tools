@@ -238,6 +238,46 @@ async fn login(c2s: u16, user: &str, password: &str) -> Result<XmppClient, Strin
     }
 }
 
+struct Out {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+/// Run the binary against the throwaway server. The trust root goes to the child through its own environment.
+async fn cli(c2s: u16, pki: &Path, org: &Path, password: &str, args: &[&str]) -> Out {
+    let o = tokio::process::Command::new(env!("CARGO_BIN_EXE_xmpp-agent-provision"))
+        .args([
+            "--domain",
+            "localhost",
+            "--port",
+            &c2s.to_string(),
+            "--org-groups",
+        ])
+        .arg(org)
+        .args(args)
+        .env_clear()
+        .env("XMPP_ADMIN_PASSWORD", password)
+        .env("SSL_CERT_FILE", pki.join("ca.pem"))
+        .output()
+        .await
+        .expect("run the binary");
+    Out {
+        code: o.status.code(),
+        stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+    }
+}
+
+fn json(o: &Out) -> serde_json::Value {
+    serde_json::from_str(&o.stdout)
+        .unwrap_or_else(|e| panic!("stdout is not JSON ({e}): {:?} / {}", o.stdout, o.stderr))
+}
+
+fn local(jid: &serde_json::Value) -> &str {
+    jid.as_str().unwrap().split('@').next().unwrap()
+}
+
 /// The trust root (`SSL_CERT_FILE`) is set before the runtime starts: changing the environment while worker threads run is unsound.
 #[test]
 fn the_admin_client_against_a_real_prosody() {
@@ -352,6 +392,94 @@ async fn checks(bin: PathBuf, pki: &Path) {
     .await
     .expect("the created account logs in");
     pass("Provisioner::create over the real admin");
+
+    // the binary, on the same server
+    let org = std::env::temp_dir().join(format!("xat-org-{}.json", std::process::id()));
+    fs::write(&org, r#"{"c-suite": ["ann"], "observer": []}"#).unwrap();
+    let run = |args: &'static [&'static str]| cli(c2s, pki, &org, PW, args);
+
+    let o = run(&["add-human", "--group", "observer", "--user", "bob"]).await;
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    let v = json(&o);
+    assert_eq!(v["jid"], "obs-bob@localhost");
+    assert_eq!(
+        (v["host"].as_str(), v["port"].as_u64()),
+        (Some("localhost"), Some(c2s.into()))
+    );
+    login(c2s, local(&v["jid"]), v["password"].as_str().unwrap())
+        .await
+        .expect("obs-bob logs in");
+
+    let o = run(&["room-create", "plans"]).await;
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    assert_eq!(
+        json(&o),
+        serde_json::json!({"room": "plans@rooms.localhost", "created": true})
+    );
+    let o = run(&["room-create", "plans"]).await;
+    assert_eq!(json(&o)["created"], false);
+
+    let o = run(&["add-bot", "--user", "x", "--group", "plans"]).await;
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    let v = json(&o);
+    assert_eq!(v["jid"], "bot-x@localhost");
+    assert_eq!(v["rooms"], serde_json::json!(["plans@rooms.localhost"]));
+    let bot = login(c2s, "bot-x", v["password"].as_str().unwrap())
+        .await
+        .expect("bot-x logs in");
+    bot.join_room("plans@rooms.localhost", "x")
+        .await
+        .expect("the bot is a member");
+    bot.leave_room("plans@rooms.localhost", "x").await.unwrap();
+
+    let o = run(&[
+        "room-assign",
+        "plans",
+        "bot-x@localhost",
+        "--affiliation",
+        "none",
+    ])
+    .await;
+    assert_eq!((o.code, o.stdout.as_str()), (Some(0), ""), "{}", o.stderr);
+    assert!(
+        bot.join_room("plans@rooms.localhost", "x").await.is_err(),
+        "no longer a member"
+    );
+    let o = run(&["room-assign", "plans", "bot-x@localhost"]).await;
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    bot.join_room("plans@rooms.localhost", "x")
+        .await
+        .expect("a member again");
+    bot.leave_room("plans@rooms.localhost", "x").await.unwrap();
+
+    let o = run(&["delete", "--jid", "bot-x@localhost", "--group", "plans"]).await;
+    assert_eq!((o.code, o.stdout.as_str()), (Some(0), ""), "{}", o.stderr);
+    assert!(login(c2s, "bot-x", "anything").await.is_err());
+
+    let o = run(&["create", "--id", "a1", "--group", "plans", "--ttl", "600"]).await;
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    let v = json(&o);
+    assert!(v["jid"].as_str().unwrap().starts_with("sbx-a1-"), "{v}");
+    login(c2s, local(&v["jid"]), v["password"].as_str().unwrap())
+        .await
+        .expect("the sandbox logs in");
+
+    let o = run(&["room-create", "Bad Name"]).await;
+    assert_eq!(o.code, Some(2), "{}", o.stderr);
+    let o = cli(
+        c2s,
+        pki,
+        &org,
+        "not-the-password-xyz",
+        &["add-human", "--group", "observer", "--user", "eve"],
+    )
+    .await;
+    assert_eq!(o.code, Some(1));
+    assert!(
+        !o.stderr.contains("not-the-password-xyz") && !o.stdout.contains("not-the-password-xyz")
+    );
+    let _ = fs::remove_file(&org);
+    pass("the binary: every subcommand, its JSON and its exit codes");
 
     // a server whose certificate is signed by a CA the process does not trust is refused, and the error holds no password
     let other = std::env::temp_dir().join(format!("xat-prov-untrusted-{}", std::process::id()));

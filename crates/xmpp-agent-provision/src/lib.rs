@@ -5,9 +5,11 @@
 //! admin, so bad input costs no session. [`fake::FakeAdmin`] records the calls for tests of this crate and of its users.
 //! [`XmppAdmin`] is the real one: an XMPP client logged in as the admin account over direct TLS (ad-hoc commands for accounts, XEP-0045
 //! for rooms). Its test runs against a throwaway Prosody (`tests/prosody.rs`).
+//! The binary `xmpp-agent-provision` ([`cli`]) has the subcommands, flags, JSON and exit codes of the Python script.
 //! The port follows `scripts/xmpp-provision/xmpp_provision.py` of the infra repository.
 
 pub mod admin;
+pub mod cli;
 pub mod error;
 pub mod fake;
 pub mod names;
