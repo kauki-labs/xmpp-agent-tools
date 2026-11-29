@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # ORACLE for the parity test (tests/parity.rs), not part of the build. A copy of scripts/xmpp-provision/xmpp_provision.py from the
-# infra repository, commit 1652691 (branch kauki/feat/xmpp-provision/room-create-assign). One change: the default of --domain is a
+# infra repository, master 18fe7e6 (#248); the content is identical to commit 1652691, where it was first copied. One change: the default of --domain is a
 # placeholder host (this repository is public). Do not edit it otherwise: it is the reference the Rust binary is compared with.
 """Per-run XMPP accounts for sandy sandboxes (docs/design/apps-xmpp.md).
 
