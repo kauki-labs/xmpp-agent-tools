@@ -20,8 +20,65 @@ use xmpp_agent_directory::{
 /// The MCP handler.
 #[derive(Debug, Clone)]
 pub struct DirectoryServer {
-    directory: Arc<Directory>,
+    source: Arc<Source>,
     pointer: Option<String>,
+}
+
+/// Where the directory comes from on each call.
+#[derive(Debug)]
+enum Source {
+    /// A directory fixed at start.
+    Fixed(Directory),
+    /// The document entries merged with the live snapshot at `snapshot`.
+    Live {
+        entries: Vec<DocEntry>,
+        snapshot: std::path::PathBuf,
+    },
+}
+
+/// The directory for one call, and the note to add when live data was expected and not used.
+struct View {
+    directory: Directory,
+    note: Option<String>,
+}
+
+impl View {
+    /// The answer, with the note on a line of its own.
+    fn with_note(&self, text: String) -> String {
+        match &self.note {
+            Some(note) => format!("{text}\nnote: no live data: {note}"),
+            None => text,
+        }
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+impl Source {
+    fn view(&self) -> View {
+        match self {
+            Self::Fixed(directory) => View {
+                directory: directory.clone(),
+                note: None,
+            },
+            Self::Live { entries, snapshot } => {
+                match xmpp_agent_directory::read_snapshot(snapshot, now_secs()) {
+                    Ok(live) => View {
+                        directory: merge(&live, entries),
+                        note: None,
+                    },
+                    Err(error) => View {
+                        directory: merge(&Live::default(), entries),
+                        note: Some(error.to_string()),
+                    },
+                }
+            }
+        }
+    }
 }
 
 impl DirectoryServer {
@@ -32,14 +89,16 @@ impl DirectoryServer {
         pointer: Option<String>,
         snapshot: std::path::PathBuf,
     ) -> Self {
-        let _ = (entries, snapshot);
-        Self::new(Directory::default(), pointer)
+        Self {
+            source: Arc::new(Source::Live { entries, snapshot }),
+            pointer,
+        }
     }
 
     /// Serve this directory. `pointer` is the guide pointer from the document.
     pub fn new(directory: Directory, pointer: Option<String>) -> Self {
         Self {
-            directory: Arc::new(directory),
+            source: Arc::new(Source::Fixed(directory)),
             pointer,
         }
     }
@@ -125,15 +184,24 @@ impl ServerHandler for DirectoryServer {
         let args = &request.arguments;
         Ok(match request.name.as_ref() {
             "directory_list" => match text_arg(args, "kind") {
-                Ok(None) => answer(render_list(&self.directory, None)),
+                Ok(None) => {
+                    let view = self.source.view();
+                    answer(view.with_note(render_list(&view.directory, None)))
+                }
                 Ok(Some(text)) => match parse_kind(&text) {
-                    Some(kind) => answer(render_list(&self.directory, Some(kind))),
+                    Some(kind) => {
+                        let view = self.source.view();
+                        answer(view.with_note(render_list(&view.directory, Some(kind))))
+                    }
                     None => refusal("kind must be room, account or occupant"),
                 },
                 Err(()) => refusal("kind must be a string"),
             },
             "directory_whois" => match text_arg(args, "jid") {
-                Ok(Some(jid)) => answer(render_whois(&self.directory, &jid)),
+                Ok(Some(jid)) => {
+                    let view = self.source.view();
+                    answer(view.with_note(render_whois(&view.directory, &jid)))
+                }
                 Ok(None) => refusal("jid is required"),
                 Err(()) => refusal("jid must be a string"),
             },
