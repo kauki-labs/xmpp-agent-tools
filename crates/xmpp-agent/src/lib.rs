@@ -11,5 +11,6 @@ pub mod discovery;
 pub mod format;
 pub mod launch;
 pub mod log;
+pub mod rooms;
 pub mod session;
 pub mod split;

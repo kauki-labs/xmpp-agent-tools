@@ -1,0 +1,248 @@
+use rstest::rstest;
+
+use super::*;
+
+const NICK: &str = "helper";
+const HARNESS: &[&str] = &["compact", "review"];
+const TERMINAL: &[&str] = &["doctor"];
+
+fn text(body: &str) -> Option<String> {
+    addressed(body, NICK, HARNESS, TERMINAL)
+}
+
+#[rstest]
+#[case("helper: run the tests", "run the tests")]
+#[case("helper, run the tests", "run the tests")]
+#[case("helper run the tests", "run the tests")]
+#[case("@helper run the tests", "run the tests")]
+#[case("@helper: run the tests", "run the tests")]
+#[case("Helper: run the tests", "run the tests")]
+#[case("HELPER run the tests", "run the tests")]
+#[case("  helper:   run the tests  ", "run the tests")]
+#[case("helper:run the tests", "run the tests")]
+#[case("helper: /stop", "/stop")]
+#[case("helper: /review src", "/review src")]
+fn a_message_that_starts_with_the_nick_should_reach_the_agent_without_the_mention(
+    #[case] body: &str,
+    #[case] expected: &str,
+) {
+    assert_eq!(text(body).as_deref(), Some(expected), "{body:?}");
+}
+
+#[rstest]
+#[case("please ask @helper to run the tests")]
+#[case("could @Helper take a look?")]
+#[case("done, thanks @helper.")]
+#[case("@helper")]
+#[case("hello @helper!")]
+fn an_at_mention_anywhere_should_reach_the_agent_with_the_text_unchanged(#[case] body: &str) {
+    let got = text(body);
+    if body == "@helper" {
+        assert_eq!(got, None, "a bare mention asks nothing");
+    } else {
+        assert_eq!(got.as_deref(), Some(body.trim()), "{body:?}");
+    }
+}
+
+#[rstest]
+#[case("run the tests")]
+#[case("")]
+#[case("   ")]
+#[case("helpers: run the tests")]
+#[case("helper-two: run the tests")]
+#[case("helper_two run")]
+#[case("helper.x run")]
+#[case("the helper is slow")]
+#[case("ask helper later")]
+#[case("@helpers run")]
+#[case("@helper-two run")]
+#[case("xhelper: run")]
+#[case("email@helper.example run")]
+#[case("helper")]
+#[case("helper:")]
+#[case("helper,   ")]
+fn a_message_that_does_not_name_the_agent_should_never_reach_it(#[case] body: &str) {
+    assert_eq!(text(body), None, "{body:?}");
+}
+
+#[rstest]
+#[case("/stop")]
+#[case("//stop")]
+#[case("!stop")]
+#[case("/new")]
+#[case("/status")]
+#[case("/review src")]
+#[case("/compact")]
+#[case("  /stop  ")]
+fn a_command_of_the_router_should_reach_the_agent_without_a_mention(#[case] body: &str) {
+    assert_eq!(text(body).as_deref(), Some(body.trim()), "{body:?}");
+}
+
+#[rstest]
+#[case("/etc/hosts")]
+#[case("/nope")]
+#[case("/doctor")]
+#[case("/")]
+#[case("//")]
+#[case("hello /stop")]
+fn an_unknown_command_a_terminal_only_one_or_a_path_without_a_mention_should_be_dropped(
+    #[case] body: &str,
+) {
+    assert_eq!(text(body), None, "{body:?}");
+}
+
+#[test]
+fn a_nick_with_regex_characters_should_match_literally() {
+    assert_eq!(
+        addressed("a.b: hi", "a.b", HARNESS, TERMINAL).as_deref(),
+        Some("hi")
+    );
+    assert_eq!(addressed("axb: hi", "a.b", HARNESS, TERMINAL), None);
+    assert_eq!(
+        addressed("x+y: hi", "x+y", HARNESS, TERMINAL).as_deref(),
+        Some("hi")
+    );
+}
+
+#[test]
+fn a_mention_of_an_empty_nick_should_never_match() {
+    assert_eq!(addressed(": hi", "", HARNESS, TERMINAL), None);
+    assert_eq!(addressed("hi", "", HARNESS, TERMINAL), None);
+}
+
+#[rstest]
+#[case("bot-a@chat.example.org", true)]
+#[case("bot-a1b2@chat.example.org", true)]
+#[case("BOT-A@chat.example.org", true)]
+#[case("sbx-abc123-1700000000@chat.example.org", true)]
+#[case("sbx-a-1@chat.example.org", true)]
+#[case("bot-@chat.example.org", false)]
+#[case("bot-a-b@chat.example.org", false)]
+#[case("bot-a_b@chat.example.org", false)]
+#[case("sbx-abc@chat.example.org", false)]
+#[case("sbx--1@chat.example.org", false)]
+#[case("sbx-abc-@chat.example.org", false)]
+#[case("sbx-abc-1x@chat.example.org", false)]
+#[case("alice@chat.example.org", false)]
+#[case("cs-ann@chat.example.org", false)]
+#[case("robot-a@chat.example.org", false)]
+#[case("bot-a", false)]
+#[case("", false)]
+#[case("@chat.example.org", false)]
+fn is_agent_jid_should_follow_the_provisioners_account_names(
+    #[case] jid: &str,
+    #[case] expected: bool,
+) {
+    assert_eq!(is_agent_jid(jid), expected, "{jid:?}");
+}
+
+#[test]
+fn is_agent_jid_should_take_the_longest_names_and_refuse_one_more() {
+    assert!(is_agent_jid(&format!("bot-{}@x.example", "a".repeat(32))));
+    assert!(!is_agent_jid(&format!("bot-{}@x.example", "a".repeat(33))));
+    assert!(is_agent_jid(&format!(
+        "sbx-{}-{}@x.example",
+        "a".repeat(40),
+        "1".repeat(12)
+    )));
+    assert!(!is_agent_jid(&format!(
+        "sbx-{}-1@x.example",
+        "a".repeat(41)
+    )));
+    assert!(!is_agent_jid(&format!(
+        "sbx-a-{}@x.example",
+        "1".repeat(13)
+    )));
+}
+
+#[test]
+fn the_limiter_should_allow_the_limit_and_refuse_the_next_message_in_the_window() {
+    let mut limiter = RateLimiter::new(3);
+    assert!(limiter.allow(0.0));
+    assert!(limiter.allow(1.0));
+    assert!(limiter.allow(2.0));
+    assert!(!limiter.allow(3.0));
+    assert!(!limiter.allow(59.9));
+}
+
+#[test]
+fn the_limiter_should_free_a_slot_when_the_oldest_message_leaves_the_window() {
+    let mut limiter = RateLimiter::new(2);
+    assert!(limiter.allow(10.0));
+    assert!(limiter.allow(20.0));
+    assert!(!limiter.allow(69.9));
+    assert!(
+        limiter.allow(70.0),
+        "the message of t=10 is a full window old"
+    );
+    assert!(!limiter.allow(71.0));
+    assert!(limiter.allow(80.0), "the message of t=20 left too");
+}
+
+#[test]
+fn the_limiter_should_not_count_a_refused_message() {
+    let mut limiter = RateLimiter::new(1);
+    assert!(limiter.allow(0.0));
+    for t in 1..50 {
+        assert!(!limiter.allow(f64::from(t)));
+    }
+    assert!(
+        limiter.allow(60.0),
+        "only the accepted message of t=0 counted"
+    );
+}
+
+#[test]
+fn a_limit_of_one_should_allow_one_message_per_window() {
+    let mut limiter = RateLimiter::new(1);
+    assert!(limiter.allow(5.0));
+    assert!(!limiter.allow(64.9));
+    assert!(limiter.allow(65.0));
+}
+
+#[test]
+fn the_window_should_be_a_minute() {
+    assert_eq!(WINDOW_SECS, 60.0);
+}
+
+#[test]
+fn the_cap_should_let_agents_start_the_cap_many_turns_in_a_row_then_refuse() {
+    let mut cap = TurnCap::new(2);
+    assert!(cap.admit(true));
+    assert!(cap.admit(true));
+    assert!(!cap.admit(true));
+    assert!(!cap.admit(true));
+}
+
+#[test]
+fn a_human_message_should_always_be_admitted_and_reset_the_count() {
+    let mut cap = TurnCap::new(2);
+    assert!(cap.admit(true));
+    assert!(cap.admit(true));
+    assert!(!cap.admit(true));
+    assert!(cap.admit(false), "a human may always speak");
+    assert!(cap.admit(true));
+    assert!(cap.admit(true));
+    assert!(!cap.admit(true));
+}
+
+#[test]
+fn a_refused_agent_message_should_not_count_and_humans_never_count() {
+    let mut cap = TurnCap::new(1);
+    for _ in 0..5 {
+        assert!(cap.admit(false));
+    }
+    assert!(cap.admit(true));
+    assert!(!cap.admit(true));
+    assert!(cap.admit(false));
+    assert!(cap.admit(true), "the count started again after the human");
+}
+
+#[test]
+fn a_cap_of_one_should_allow_exactly_one_agent_turn_between_humans() {
+    let mut cap = TurnCap::new(1);
+    assert!(cap.admit(true));
+    assert!(!cap.admit(true));
+    assert!(cap.admit(false));
+    assert!(cap.admit(true));
+}
