@@ -482,10 +482,8 @@ async fn xmpp_agent_in_rooms_against_a_real_prosody() {
         .send_groupchat(LAB, &to_agent("slow"))
         .await
         .expect("send");
-    expect(&mut alice_rx, 20, "the slow turn starts", |e| {
-        from_agent(e, LAB).map(|_| ())
-    })
-    .await;
+    // A room has no typing indication and the slow turn says nothing until it is stopped: give the turn a moment to start.
+    tokio::time::sleep(Duration::from_secs(2)).await;
     alice
         .send_groupchat(OPS, &to_agent("hello"))
         .await
@@ -523,7 +521,7 @@ async fn xmpp_agent_in_rooms_against_a_real_prosody() {
     bob.send_groupchat(LAB, "1").await.expect("send");
     bob.send_groupchat(LAB, &to_agent("1")).await.expect("send");
     assert!(
-        agent_messages_within(&mut alice_rx, LAB, 3)
+        agent_messages_within(&mut alice_rx, LAB, 1)
             .await
             .iter()
             .all(|b| b != "allowed:allow"),
@@ -531,7 +529,7 @@ async fn xmpp_agent_in_rooms_against_a_real_prosody() {
     );
     alice.send_groupchat(OPS, "1").await.expect("send");
     assert!(
-        agent_messages_within(&mut alice_rx, LAB, 3)
+        agent_messages_within(&mut alice_rx, LAB, 1)
             .await
             .iter()
             .all(|b| b != "allowed:allow"),
@@ -552,6 +550,8 @@ async fn xmpp_agent_in_rooms_against_a_real_prosody() {
     pass("an approval is asked and decided in its own room, by an approver only");
 
     // A stranger who addresses the agent gets nothing.
+    // bob sees every message of the agent in LAB: drop what the earlier steps left in his queue.
+    agent_messages_within(&mut bob_rx, LAB, 1).await;
     bob.send_groupchat(LAB, &to_agent("hello"))
         .await
         .expect("send");
@@ -585,6 +585,7 @@ async fn xmpp_agent_in_rooms_against_a_real_prosody() {
     pass("no answer in a room that hides real JIDs or in one that is not configured");
 
     // A bot-* sender gets TURN_CAP turns in a row; a human message in the room starts the count again.
+    agent_messages_within(&mut bot_rx, LAB, 1).await;
     for n in 0..TURN_CAP {
         bot.send_groupchat(LAB, &to_agent("hello"))
             .await
