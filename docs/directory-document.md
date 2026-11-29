@@ -57,6 +57,18 @@ Version 2 is a new file format. This crate reads version 1 only and refuses the 
 `More guidance: <guide>` when the document has one). The tool list is fixed and holds no room-creation tool; those are in
 `xmpp-agent-rooms`. A bad document stops the start with exit code 2 and one line on stderr; stdout carries the protocol only.
 
+`--directory` is a file path or an `https://` URL. A URL is fetched once at start and checked like a file. The fetch:
+
+- is HTTPS only: any other scheme, `http://` included, is refused and is never read as a path;
+- verifies the certificate and the host name against the built-in public roots (a connection by IP address fails unless the certificate
+  names it); no proxy from the environment is used;
+- does not follow a redirect and accepts status 200 only;
+- refuses a URL with a user name or password, and never prints the URL, because a query string may hold a secret: an error names the
+  problem (`the server certificate or the TLS handshake was refused`, `the server answered with status 404, not 200`, ...);
+- stops after 10 seconds for the whole call, and after 256 KiB of body whether or not the length was announced.
+
+A bad document stops the start the same way for a URL as for a file: exit code 2, one line on stderr.
+
 Without `--snapshot` every entry comes from the document: rooms show as `not joined` and accounts as `unknown`.
 
 ## Live snapshot

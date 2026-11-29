@@ -32,9 +32,10 @@ struct Args {
 enum Command {
     /// Serve the read-only directory tools (directory_list, directory_whois, guide) as an MCP server on stdio.
     Mcp {
-        /// The directory document, a JSON file.
+        /// The directory document: a JSON file, or an `https://` URL fetched once at start (certificate checked, no redirect, size and
+        /// time limited). The URL is never printed.
         #[arg(long)]
-        directory: PathBuf,
+        directory: String,
         /// The live snapshot file that `xmpp-agent` writes when `live_snapshot` is set; read again on every call.
         #[arg(long)]
         snapshot: Option<PathBuf>,
@@ -173,8 +174,12 @@ async fn run(settings: Settings) -> Result<(), String> {
 }
 
 /// Serve the directory tools on stdio until the client closes it. Stdout carries the protocol only.
-fn serve_mcp(directory: &Path, snapshot: Option<&Path>) -> ExitCode {
-    let server = match xmpp_agent::directory_tools::from_files(directory, snapshot) {
+fn serve_mcp(directory: &str, snapshot: Option<&Path>) -> ExitCode {
+    let server = match xmpp_agent::directory_tools::from_source(
+        directory,
+        snapshot,
+        &xmpp_agent::directory_url::FetchOptions::default(),
+    ) {
         Ok(server) => server,
         Err(error) => {
             eprintln!("error: {error}");

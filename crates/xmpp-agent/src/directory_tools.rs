@@ -237,3 +237,22 @@ pub fn from_files(
         }
     }
 }
+
+/// Build the server from a directory document that is a file path or an `https://` URL, and optionally the live snapshot file. A URL
+/// that is not `https://` is refused, never read as a path. The error names the problem and never repeats the URL or a value from
+/// the document.
+pub fn from_source(
+    source: &str,
+    snapshot: Option<&std::path::Path>,
+    options: &crate::directory_url::FetchOptions,
+) -> Result<DirectoryServer, String> {
+    if !crate::directory_url::is_url(source) {
+        return from_files(std::path::Path::new(source), snapshot);
+    }
+    let document =
+        crate::directory_url::fetch(source, options).map_err(|error| error.to_string())?;
+    Ok(match snapshot {
+        Some(path) => DirectoryServer::live(document.entries, document.guide, path.to_path_buf()),
+        None => DirectoryServer::new(merge(&Live::default(), &document.entries), document.guide),
+    })
+}
