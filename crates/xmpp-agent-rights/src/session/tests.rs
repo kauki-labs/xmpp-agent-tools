@@ -4,11 +4,11 @@ use super::*;
 fn kind_should_name_the_failure_without_its_text() {
     assert_eq!(kind(&Error::Timeout("iq")), BackendErrorKind::Timeout);
     assert_eq!(
-        kind(&Error::Server("item-not-found".to_owned())),
+        kind(&Error::Server("ItemNotFound".to_owned())),
         BackendErrorKind::NotFound
     );
     assert_eq!(
-        kind(&Error::Server("forbidden".to_owned())),
+        kind(&Error::Server("Forbidden".to_owned())),
         BackendErrorKind::Refused
     );
     assert_eq!(

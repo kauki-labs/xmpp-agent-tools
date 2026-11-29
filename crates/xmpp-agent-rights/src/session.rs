@@ -37,15 +37,54 @@ impl XmppSession {
 }
 
 /// What a failure of the XMPP client means for the audit log: a kind, never its text.
-pub(crate) fn kind(_error: &Error) -> BackendErrorKind {
-    BackendErrorKind::Other
+pub(crate) fn kind(error: &Error) -> BackendErrorKind {
+    match error {
+        Error::Timeout(_) => BackendErrorKind::Timeout,
+        Error::Server(text) if text == "ItemNotFound" => BackendErrorKind::NotFound,
+        Error::Server(_) | Error::Auth(_) => BackendErrorKind::Refused,
+        Error::InvalidArgument(_) | Error::Disconnected | Error::Http(_) | Error::Io(_) => {
+            BackendErrorKind::Other
+        }
+    }
+}
+
+impl XmppSession {
+    /// The logged-in client, connecting first when there is none. One login at a time: concurrent callers wait for it.
+    async fn client(&self) -> Result<XmppClient, Error> {
+        let mut slot = self.client.lock().await;
+        if let Some(client) = slot.as_ref() {
+            return Ok(client.clone());
+        }
+        let (client, mut events) = XmppClient::connect(Config {
+            jid: self.jid.clone(),
+            password: self.password.expose().to_owned(),
+            server: self.server.clone(),
+        })
+        .await?;
+        // The connection stalls when its event channel is full; the lookup has no use for the events.
+        tokio::spawn(async move { while events.recv().await.is_some() {} });
+        *slot = Some(client.clone());
+        Ok(client)
+    }
 }
 
 impl Ask for XmppSession {
-    fn ask<'a>(&'a self, _iq: Iq) -> BoxFuture<'a, Result<Iq, BackendError>> {
-        let _ = (&self.jid, &self.password, &self.server, &self.client);
-        let _ = (Config::clone, XmppClient::connect);
-        Box::pin(async move { Err(BackendError::new(BackendErrorKind::Other)) })
+    fn ask<'a>(&'a self, iq: Iq) -> BoxFuture<'a, Result<Iq, BackendError>> {
+        Box::pin(async move {
+            let client = self
+                .client()
+                .await
+                .map_err(|e| BackendError::new(kind(&e)))?;
+            match client.iq(iq).await {
+                Ok(answer) => Ok(answer),
+                Err(e) => {
+                    if matches!(e, Error::Disconnected) {
+                        *self.client.lock().await = None;
+                    }
+                    Err(BackendError::new(kind(&e)))
+                }
+            }
+        })
     }
 }
 
