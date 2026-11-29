@@ -16,6 +16,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 
@@ -163,14 +164,18 @@ pub async fn serve(
     service: Arc<Service>,
     limits: Limits,
 ) -> io::Result<()> {
+    let places = Arc::new(Semaphore::new(limits.max_connections));
     loop {
         let (stream, _) = listener.accept().await?;
-        tokio::spawn(connection(
-            stream,
-            acceptor.clone(),
-            Arc::clone(&service),
-            limits,
-        ));
+        // A full house closes the new connection at once, before any TLS work.
+        let Ok(place) = Arc::clone(&places).try_acquire_owned() else {
+            continue;
+        };
+        let (acceptor, service) = (acceptor.clone(), Arc::clone(&service));
+        tokio::spawn(async move {
+            connection(stream, acceptor, service, limits).await;
+            drop(place);
+        });
     }
 }
 
