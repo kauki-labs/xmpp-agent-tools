@@ -14,6 +14,19 @@ fn run(env: &[(&str, &str)], args: &[&str]) -> Output {
     cmd.output().expect("run the binary")
 }
 
+/// A valid org groups file, so that a command that needs one reaches its own validation.
+fn org_file() -> String {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "xat-cli-org-{}-{}.json",
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&path, r#"{"c-suite": ["ann"], "observer": []}"#).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -61,26 +74,160 @@ fn a_missing_password_should_exit_1_and_name_the_variables() {
 #[test]
 fn bad_input_should_fail_before_any_connection_and_never_print_the_password() {
     let env = [("XMPP_ADMIN_PASSWORD", "pw-secret-xyz")];
-    let base = ["--domain", "chat.example.org", "--port", "1"];
-    for (args, code) in [
-        (&["room-create", "Bad Name"][..], 2),
-        (&["room-create", "org_x"], 2),
-        (&["room-assign", "plans", "cs-ann@chat.example.org"], 2),
-        (&["delete", "--jid", "cs-ann@chat.example.org"], 1),
-        (&["create", "--id", "A!", "--group", "plans"], 1),
-        (&["create", "--id", "a1", "--ttl", "-5"], 1),
-        (&["add-bot", "--user", "a"], 1),
+    let org = org_file();
+    let base = [
+        "--domain",
+        "chat.example.org",
+        "--port",
+        "1",
+        "--org-groups",
+        &org,
+    ];
+    for (args, code, message) in [
+        (&["room-create", "Bad Name"][..], 2, "room"),
+        (&["room-create", "org_x"], 2, "org_"),
+        (
+            &["room-assign", "plans", "cs-ann@chat.example.org"],
+            2,
+            "agent",
+        ),
+        (&["delete", "--jid", "cs-ann@chat.example.org"], 1, "agent"),
+        (
+            &["create", "--id", "A!", "--group", "plans"],
+            1,
+            "sandbox id",
+        ),
+        (&["create", "--id", "a1", "--ttl", "-5"], 1, "ttl"),
+        (&["add-bot", "--user", "a"], 1, "at least one group"),
     ] {
+        let started = std::time::Instant::now();
         let out = run(&env, &[&base[..], args].concat());
+        // port 1 has no server: a connection attempt would take the 30 s login timeout
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "{args:?} connected"
+        );
         assert_eq!(
             out.status.code(),
             Some(code),
             "{args:?}: {}",
             text(&out.stderr)
         );
-        assert!(!text(&out.stderr).contains("pw-secret-xyz"));
+        let err = text(&out.stderr);
+        assert!(err.contains(message), "{args:?}: {err}");
+        assert!(!err.contains("pw-secret-xyz"));
         assert!(!text(&out.stdout).contains("pw-secret-xyz"));
     }
+}
+
+#[test]
+fn a_command_that_needs_the_org_file_should_exit_2_when_no_path_is_given() {
+    let env = [("XMPP_ADMIN_PASSWORD", "pw-secret-xyz")];
+    for args in [
+        &["create", "--id", "a1"][..],
+        &["add-bot", "--user", "a", "--group", "plans"],
+        &["reconcile", "--group", "plans"],
+    ] {
+        let out = run(
+            &env,
+            &[&["--domain", "chat.example.org"][..], args].concat(),
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        let err = text(&out.stderr);
+        assert!(
+            err.contains("XMPP_ORG_GROUPS_FILE") && err.contains("--org-groups"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn the_org_file_should_not_be_looked_for_next_to_the_executable() {
+    // a file named org-groups.json beside the binary must not be picked up
+    let dir = std::env::temp_dir().join(format!("xat-cli-exe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("xmpp-agent-provision");
+    std::fs::copy(BIN, &exe).unwrap();
+    std::fs::write(
+        dir.join("org-groups.json"),
+        r#"{"c-suite": [], "observer": []}"#,
+    )
+    .unwrap();
+    let out = Command::new(&exe)
+        .env_clear()
+        .env("XMPP_ADMIN_PASSWORD", "pw-secret-xyz")
+        .args([
+            "--domain",
+            "chat.example.org",
+            "reconcile",
+            "--group",
+            "plans",
+        ])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+}
+
+#[test]
+fn a_missing_domain_should_name_the_variable() {
+    let out = run(&[], &["reconcile", "--group", "plans"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).contains("XMPP_DOMAIN"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn the_help_should_document_the_three_variables() {
+    let out = run(&[], &["--help"]);
+    assert_eq!(out.status.code(), Some(0));
+    let help = text(&out.stdout);
+    for name in [
+        "XMPP_DOMAIN",
+        "XMPP_ORG_GROUPS_FILE",
+        "XMPP_ADMIN_PASSWORD",
+        "XMPP_ADMIN_PASSWORD_FILE",
+    ] {
+        assert!(help.contains(name), "{name} is not in the help:\n{help}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_password_file_that_others_can_read_should_exit_1_before_any_connection() {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::env::temp_dir().join(format!("xat-cli-pw-{}", std::process::id()));
+    std::fs::write(&path, "pw-in-file\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let started = std::time::Instant::now();
+    let out = run(
+        &[("XMPP_ADMIN_PASSWORD_FILE", path.to_str().unwrap())],
+        &[
+            "--domain",
+            "chat.example.org",
+            "--port",
+            "1",
+            "room-create",
+            "plans",
+        ],
+    );
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "it connected"
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let err = text(&out.stderr);
+    assert!(err.contains("group or other"), "{err}");
+    assert!(!err.contains("pw-in-file"));
 }
 
 #[test]

@@ -419,6 +419,29 @@ async fn checks(bin: PathBuf, pki: &Path) {
     let o = run(&["room-create", "plans"]).await;
     assert_eq!(json(&o)["created"], false);
 
+    // reconcile: the org members (cs-ann, from the org file) become members of the room, and a second run changes nothing
+    let o = run(&["add-human", "--group", "c-suite", "--user", "ann"]).await;
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    let v = json(&o);
+    assert_eq!(v["jid"], "cs-ann@localhost");
+    let ann = login(c2s, "cs-ann", v["password"].as_str().unwrap())
+        .await
+        .expect("cs-ann logs in");
+    assert!(
+        ann.join_room("plans@rooms.localhost", "ann").await.is_err(),
+        "not a member before reconcile"
+    );
+    for _ in 0..2 {
+        let o = run(&["reconcile", "--group", "plans"]).await;
+        assert_eq!((o.code, o.stdout.as_str()), (Some(0), ""), "{}", o.stderr);
+        ann.join_room("plans@rooms.localhost", "ann")
+            .await
+            .expect("a member after reconcile");
+        ann.leave_room("plans@rooms.localhost", "ann")
+            .await
+            .unwrap();
+    }
+
     let o = run(&["add-bot", "--user", "x", "--group", "plans"]).await;
     assert_eq!(o.code, Some(0), "{}", o.stderr);
     let v = json(&o);

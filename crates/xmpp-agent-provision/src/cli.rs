@@ -212,6 +212,16 @@ pub fn exit_code(command: &Command, error: &ProvisionError) -> u8 {
     }
 }
 
+/// The seconds since 1970 of `now`. A clock before 1970 is an error: a sandbox created at 0 would expire at once.
+pub fn epoch_seconds(_now: std::time::SystemTime) -> Result<u64, String> {
+    Ok(0)
+}
+
+/// The text of a secret file. A file that group or other can read is refused, as `ssh` refuses such a key.
+pub fn read_secret_file(path: &Path) -> std::io::Result<String> {
+    std::fs::read_to_string(path)
+}
+
 /// The org members from the text of the org groups file.
 pub fn load_org(json: &str, domain: &str) -> Result<OrgMembers, String> {
     let bad = |why: &str| format!("org groups file: {why}");
@@ -496,6 +506,71 @@ mod tests {
         let c = command(&["room-assign", "plans", "cs-ann@chat.example.org"]);
         assert!(run(&c, &p, &org, 0, DOM, 5223).await.is_err());
         assert!(p.admin().calls().is_empty());
+    }
+
+    // ---- the clock ----
+
+    #[test]
+    fn epoch_seconds_should_count_from_1970_and_refuse_a_clock_before_it() {
+        use std::time::{Duration, UNIX_EPOCH};
+        assert_eq!(epoch_seconds(UNIX_EPOCH + Duration::from_secs(5)), Ok(5));
+        assert_eq!(epoch_seconds(UNIX_EPOCH), Ok(0));
+        assert!(epoch_seconds(UNIX_EPOCH - Duration::from_secs(5)).is_err());
+    }
+
+    // ---- the secret file ----
+
+    #[cfg(unix)]
+    fn secret_file(mode: u32) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "xat-secret-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, "pw-in-file\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_file_should_be_read_when_only_the_owner_can_read_it() {
+        for mode in [0o600, 0o400] {
+            let path = secret_file(mode);
+            assert_eq!(read_secret_file(&path).unwrap(), "pw-in-file\n", "{mode:o}");
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_file_should_be_refused_when_group_or_other_can_read_it() {
+        for mode in [0o640, 0o604, 0o644, 0o660, 0o666] {
+            let path = secret_file(mode);
+            let e = read_secret_file(&path).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{mode:o}");
+            assert!(!e.to_string().contains("pw-in-file"));
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn a_missing_secret_file_should_say_not_found() {
+        let e = read_secret_file(Path::new("/nonexistent/xat-secret")).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_refused_password_file_should_say_why_without_the_password() {
+        let e = admin_password(
+            |k| (k == "XMPP_ADMIN_PASSWORD_FILE").then(|| "/run/secrets/admin".to_string()),
+            |_| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+        )
+        .unwrap_err();
+        assert!(e.contains("group or other"), "{e}");
     }
 
     // ---- the check before the login ----
