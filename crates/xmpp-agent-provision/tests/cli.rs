@@ -152,29 +152,24 @@ fn a_command_that_needs_the_org_file_should_exit_2_when_no_path_is_given() {
 
 #[test]
 fn the_org_file_should_not_be_looked_for_next_to_the_executable() {
-    // a file named org-groups.json beside the binary must not be picked up
-    let dir = std::env::temp_dir().join(format!("xat-cli-exe-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let exe = dir.join("xmpp-agent-provision");
-    std::fs::copy(BIN, &exe).unwrap();
-    std::fs::write(
-        dir.join("org-groups.json"),
-        r#"{"c-suite": [], "observer": []}"#,
-    )
-    .unwrap();
-    let out = Command::new(&exe)
-        .env_clear()
-        .env("XMPP_ADMIN_PASSWORD", "pw-secret-xyz")
-        .args([
+    // a file named org-groups.json beside the binary must not be picked up (the binary is run where it is: copying it and running the
+    // copy fails with "Text file busy" when another test forks while the copy is open for writing)
+    let beside = std::path::Path::new(BIN)
+        .parent()
+        .unwrap()
+        .join("org-groups.json");
+    std::fs::write(&beside, r#"{"c-suite": [], "observer": []}"#).unwrap();
+    let out = run(
+        &[("XMPP_ADMIN_PASSWORD", "pw-secret-xyz")],
+        &[
             "--domain",
             "chat.example.org",
             "reconcile",
             "--group",
             "plans",
-        ])
-        .output()
-        .unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
+        ],
+    );
+    let _ = std::fs::remove_file(&beside);
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
 }
 

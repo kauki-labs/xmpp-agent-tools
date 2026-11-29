@@ -232,19 +232,36 @@ pub fn epoch_seconds(now: std::time::SystemTime) -> Result<u64, String> {
         })
 }
 
-/// The text of a secret file. A file that group or other can read is refused, as `ssh` refuses such a key.
+/// Why a secret file was refused although the operating system let us open it: group or other can read it.
+#[derive(Debug)]
+struct TooOpen;
+
+impl std::fmt::Display for TooOpen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("readable by group or other")
+    }
+}
+
+impl std::error::Error for TooOpen {}
+
+/// The text of a secret file. A file that group or other can read is refused, as `ssh` refuses such a key. The file is opened once
+/// and the check is made on the open handle, so the file checked is the file read.
 pub fn read_secret_file(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if std::fs::metadata(path)?.permissions().mode() & 0o077 != 0 {
+        if file.metadata()?.permissions().mode() & 0o077 != 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
-                "readable by group or other",
+                TooOpen,
             ));
         }
     }
-    std::fs::read_to_string(path)
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
 }
 
 /// The org members from the text of the org groups file.
@@ -290,9 +307,9 @@ pub fn admin_password(
         (Some(text), None) => secret(text, PASSWORD),
         (None, Some(path)) => {
             let text = read(Path::new(&path)).map_err(|e| {
-                let why = if e.kind() == std::io::ErrorKind::PermissionDenied {
-                    "permission denied: the file must be readable by its owner only, not by group or other"
-                        .to_string()
+                // the refusal of `read_secret_file` and the operating system's own "permission denied" need different advice
+                let why = if e.get_ref().is_some_and(|inner| inner.is::<TooOpen>()) {
+                    "the file must be readable by its owner only, not by group or other".to_string()
                 } else {
                     e.kind().to_string()
                 };
@@ -595,10 +612,26 @@ mod tests {
     fn a_refused_password_file_should_say_why_without_the_password() {
         let e = admin_password(
             |k| (k == "XMPP_ADMIN_PASSWORD_FILE").then(|| "/run/secrets/admin".to_string()),
-            |_| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+            |_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    TooOpen,
+                ))
+            },
         )
         .unwrap_err();
         assert!(e.contains("group or other"), "{e}");
+    }
+
+    #[test]
+    fn an_unreadable_password_file_should_not_get_the_group_or_other_advice() {
+        let e = admin_password(
+            |k| (k == "XMPP_ADMIN_PASSWORD_FILE").then(|| "/run/secrets/admin".to_string()),
+            |_| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+        )
+        .unwrap_err();
+        assert!(e.contains("permission denied"), "{e}");
+        assert!(!e.contains("group or other"), "{e}");
     }
 
     // ---- the check before the login ----
