@@ -3094,6 +3094,7 @@ dependencies = [
 name = "xmpp-agent-rights"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "getrandom 0.4.3",
  "http-body-util",
  "hyper",
@@ -3102,9 +3103,11 @@ dependencies = [
  "reqwest",
  "rustls",
  "rustls-pki-types",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-rustls",
+ "toml",
  "xmpp-agent-provision",
  "xmpp-agent-xmpp",
  "xmpp-parsers",
