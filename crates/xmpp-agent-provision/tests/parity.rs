@@ -182,6 +182,36 @@ async fn scenario(tx: &mut Tx<'_>) {
     assert_eq!(created["room"], ROOM);
     tx.run(&["room-create", "plans"], 0).await;
 
+    // reconcile: the org member (cs-ann, from the org file) cannot join the members-only room before and can after; a second run
+    // changes nothing
+    let ann = tx
+        .must(&["add-human", "--group", "c-suite", "--user", "ann"], 0)
+        .await;
+    let ann_client = login(tx.c2s, "cs-ann", ann["password"].as_str().unwrap()).await;
+    if let Ok(c) = &ann_client {
+        let before = c.join_room(ROOM, "ann").await.is_err();
+        tx.observe("an org member cannot join before reconcile", before);
+        assert!(
+            before,
+            "the scenario expects the org member to be refused before reconcile"
+        );
+    }
+    for round in ["first", "second"] {
+        tx.run(&["reconcile", "--group", "plans"], 0).await;
+        if let Ok(c) = &ann_client {
+            let after = c.join_room(ROOM, "ann").await.is_ok();
+            tx.observe(
+                &format!("an org member can join after the {round} reconcile"),
+                after,
+            );
+            assert!(
+                after,
+                "the scenario expects the org member in after the {round} reconcile"
+            );
+            let _ = c.leave_room(ROOM, "ann").await;
+        }
+    }
+
     let bot = tx
         .must(&["add-bot", "--user", "x", "--group", "plans"], 0)
         .await;
