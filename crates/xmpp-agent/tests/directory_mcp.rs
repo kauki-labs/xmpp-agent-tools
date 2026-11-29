@@ -206,3 +206,14 @@ async fn call_tool_should_refuse_a_room_tool_and_any_unknown_name() {
         assert!(outcome.is_err(), "{name}");
     }
 }
+
+#[tokio::test]
+async fn the_server_should_name_itself_and_offer_tools_only() {
+    let client = connect(server(None)).await;
+    let info = client.peer_info().expect("the server answered initialize");
+    let name = info.server_info.as_ref().map(|i| i.name.as_str());
+    assert_eq!(name, Some("xmpp-agent"));
+    assert!(info.capabilities.tools.is_some());
+    assert!(info.capabilities.resources.is_none());
+    assert!(info.capabilities.prompts.is_none());
+}

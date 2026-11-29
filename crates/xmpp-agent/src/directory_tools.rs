@@ -13,7 +13,7 @@ use rmcp::model::{
 };
 use rmcp::service::{RequestContext, RoleServer};
 use serde_json::{Map, Value, json};
-use xmpp_agent_directory::{Directory, guide, parse_kind, render_list, render_whois};
+use xmpp_agent_directory::{Directory, Live, guide, merge, parse_kind, render_list, render_whois};
 
 /// The MCP handler.
 #[derive(Debug, Clone)]
@@ -128,4 +128,13 @@ impl ServerHandler for DirectoryServer {
             _ => return Err(McpError::invalid_params("unknown tool", None)),
         })
     }
+}
+
+/// Build the server from a directory document on disk. Live discovery is not wired in yet, so every entry comes from the document.
+/// The error names the path and the problem and never repeats a value from the file.
+pub fn from_document(path: &std::path::Path) -> Result<DirectoryServer, String> {
+    let document = xmpp_agent_directory::load_path(path)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    let directory = merge(&Live::default(), &document.entries);
+    Ok(DirectoryServer::new(directory, document.guide))
 }
