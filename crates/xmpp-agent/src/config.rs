@@ -310,6 +310,79 @@ fn bare_jid(field: &'static str, jid: &str) -> Result<String, ConfigError> {
     }
 }
 
+/// A lowercase host name: dot-separated labels of letters, digits and inner hyphens.
+fn is_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+        })
+}
+
+/// The rooms to join: bare JIDs whose domain is the agent's domain or a subdomain of it, lowercase, each once.
+fn join_rooms(rooms: &[String], agent_jid: &str) -> Result<Vec<String>, ConfigError> {
+    let bad = || {
+        invalid(
+            "join_rooms",
+            "must be bare room JIDs on the agent's domain or a subdomain of it",
+        )
+    };
+    let agent_domain = agent_jid.split_once('@').map_or("", |(_, domain)| domain);
+    let mut out: Vec<String> = Vec::new();
+    for room in rooms {
+        let room = bare_jid("join_rooms", room).map_err(|_| bad())?;
+        let domain = room.split_once('@').map_or("", |(_, domain)| domain);
+        let on_domain = domain == agent_domain
+            || domain
+                .strip_suffix(agent_domain)
+                .is_some_and(|rest| rest.ends_with('.') && rest.len() > 1);
+        if !is_host(domain) || !on_domain {
+            return Err(bad());
+        }
+        if !out.contains(&room) {
+            out.push(room);
+        }
+    }
+    Ok(out)
+}
+
+/// A nickname: 1 to 64 of letters, digits, dot, underscore and hyphen.
+fn is_nick(nick: &str) -> bool {
+    (1..=64).contains(&nick.len())
+        && nick
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// A limit from the environment or the file: a whole number from 1 to `max`. Anything else refuses to start, so a bad value never
+/// means "no limit".
+fn limit(
+    field: &'static str,
+    env: &Option<String>,
+    file: Option<i64>,
+    default: u32,
+    max: u32,
+) -> Result<u32, ConfigError> {
+    let bad = || invalid(field, &format!("must be a whole number from 1 to {max}"));
+    let value = match env.as_deref().filter(|text| !text.is_empty()) {
+        Some(text) => text.trim().parse::<i64>().map_err(|_| bad())?,
+        None => match file {
+            Some(value) => value,
+            None => return Ok(default),
+        },
+    };
+    u32::try_from(value)
+        .ok()
+        .filter(|v| (1..=max).contains(v))
+        .ok_or_else(bad)
+}
+
 /// A bare `org_` room JID: the rule of the rights service for its control room, so that both sides accept the same value.
 fn control_room(room: &str) -> Result<String, ConfigError> {
     let bad = || {
@@ -324,18 +397,7 @@ fn control_room(room: &str) -> Result<String, ConfigError> {
         && local
             .bytes()
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'));
-    let host_ok = !host.is_empty()
-        && host.len() <= 253
-        && host.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
-        });
-    if local_ok && host_ok {
+    if local_ok && is_host(host) {
         Ok(room.to_owned())
     } else {
         Err(bad())
@@ -468,6 +530,59 @@ impl Settings {
             },
         };
 
+        let chat = match set(&env.chat).or_else(|| raw.chat.clone()) {
+            None => ChatMode::Dm,
+            Some(name) => match name.as_str() {
+                "dm" => ChatMode::Dm,
+                "rooms" => ChatMode::Rooms,
+                _ => return Err(invalid("chat", "must be dm or rooms")),
+            },
+        };
+        let rooms = match set(&env.join_rooms) {
+            Some(list) => split_list(&list),
+            None => raw.join_rooms.clone().unwrap_or_default(),
+        };
+        let join_rooms = join_rooms(&rooms, &jid)?;
+        if chat == ChatMode::Rooms && join_rooms.is_empty() {
+            return Err(invalid(
+                "join_rooms",
+                "needs at least one room in rooms mode",
+            ));
+        }
+        let room_nick = match set(&env.room_nick).or_else(|| raw.room_nick.clone()) {
+            Some(nick) if is_nick(&nick) => nick,
+            Some(_) => {
+                return Err(invalid(
+                    "room_nick",
+                    "must be 1 to 64 of letters, digits, dot, underscore and hyphen",
+                ));
+            }
+            None => {
+                let local = jid.split_once('@').map_or("", |(local, _)| local);
+                if chat == ChatMode::Rooms && !is_nick(local) {
+                    return Err(invalid(
+                        "room_nick",
+                        "set it: the JID's local part is not a usable nickname",
+                    ));
+                }
+                local.to_owned()
+            }
+        };
+        let room_rate_limit = limit(
+            "room_rate_limit",
+            &env.room_rate_limit,
+            raw.room_rate_limit,
+            DEFAULT_ROOM_RATE_LIMIT,
+            MAX_ROOM_RATE_LIMIT,
+        )?;
+        let agent_turn_cap = limit(
+            "agent_turn_cap",
+            &env.agent_turn_cap,
+            raw.agent_turn_cap,
+            DEFAULT_AGENT_TURN_CAP,
+            MAX_AGENT_TURN_CAP,
+        )?;
+
         let control_room = match set(&env.control_room).or_else(|| raw.control_room.clone()) {
             Some(room) => Some(control_room(&room)?),
             None => None,
@@ -543,11 +658,11 @@ impl Settings {
             capabilities,
             directory_document,
             rooms_config,
-            chat: ChatMode::Dm,
-            join_rooms: Vec::new(),
-            room_nick: String::new(),
-            room_rate_limit: DEFAULT_ROOM_RATE_LIMIT,
-            agent_turn_cap: DEFAULT_AGENT_TURN_CAP,
+            chat,
+            join_rooms,
+            room_nick,
+            room_rate_limit,
+            agent_turn_cap,
         })
     }
 

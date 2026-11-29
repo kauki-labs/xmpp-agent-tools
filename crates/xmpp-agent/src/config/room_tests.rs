@@ -127,6 +127,7 @@ fn rooms_mode_should_refuse_an_empty_or_missing_room_list() {
 #[case("plans@chat.example.org.evil.net")]
 #[case("a@b@rooms.chat.example.org")]
 fn a_room_must_be_a_bare_jid_on_the_agents_domain_or_a_subdomain(#[case] room: &str) {
+    let room = room.replace('\n', "\\n");
     let file = format!("{MINIMAL}chat = \"rooms\"\njoin_rooms = [\"{room}\"]\n");
     invalid(load(&file, &Env::default()), "join_rooms");
 }
@@ -157,6 +158,7 @@ fn join_rooms_in_dm_mode_should_still_be_validated_but_not_required() {
 #[case("nick\n")]
 #[case("n\u{43e}ck")]
 fn a_bad_nick_should_be_refused(#[case] nick: &str) {
+    let nick = nick.replace('\n', "\\n");
     invalid(
         load(
             &rooms_file(&format!("room_nick = \"{nick}\"\n")),
