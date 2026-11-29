@@ -8,6 +8,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::time::timeout;
@@ -139,9 +140,11 @@ struct Server {
 }
 
 impl Server {
-    fn new(bin: PathBuf) -> Server {
-        let pki = shared_pki();
-        let dir = std::env::temp_dir().join(format!("xat-prov-{}", std::process::id()));
+    /// A server whose certificate comes from `pki`.
+    fn new(bin: PathBuf, pki: &Path) -> Server {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("xat-prov-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("data")).unwrap();
         for f in ["srv.key", "srv.pem"] {
@@ -235,8 +238,9 @@ async fn login(c2s: u16, user: &str, password: &str) -> Result<XmppClient, Strin
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_admin_client_against_a_real_prosody() {
+/// The trust root (`SSL_CERT_FILE`) is set before the runtime starts: changing the environment while worker threads run is unsound.
+#[test]
+fn the_admin_client_against_a_real_prosody() {
     let Some(bin) = std::env::var_os("XAT_TEST_PROSODY_BIN").map(PathBuf::from) else {
         let _ = writeln!(
             std::io::stderr(),
@@ -244,7 +248,17 @@ async fn the_admin_client_against_a_real_prosody() {
         );
         return;
     };
-    let mut server = Server::new(bin);
+    let pki = shared_pki();
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(checks(bin, pki));
+}
+
+async fn checks(bin: PathBuf, pki: &Path) {
+    let mut server = Server::new(bin.clone(), pki);
     for (u, pw) in [("provisioner", PW), ("alice", "pw-alice")] {
         server.ctl(&["register", u, "localhost", pw]);
     }
@@ -338,4 +352,21 @@ async fn the_admin_client_against_a_real_prosody() {
     .await
     .expect("the created account logs in");
     pass("Provisioner::create over the real admin");
+
+    // a server whose certificate is signed by a CA the process does not trust is refused, and the error holds no password
+    let other = std::env::temp_dir().join(format!("xat-prov-untrusted-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&other);
+    fs::create_dir_all(&other).unwrap();
+    make_pki(&other);
+    let mut untrusted = Server::new(bin, &other);
+    untrusted.ctl(&["register", "provisioner", "localhost", "pw-untrusted-xyz"]);
+    untrusted.start();
+    let stranger = admin(untrusted.c2s, "provisioner", "pw-untrusted-xyz");
+    let e = stranger
+        .add_user("eve@localhost", "pw-eve")
+        .await
+        .unwrap_err();
+    assert!(!e.to_string().contains("pw-untrusted-xyz"), "{e}");
+    let _ = fs::remove_dir_all(&other);
+    pass("an untrusted certificate is refused");
 }

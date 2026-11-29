@@ -2,11 +2,22 @@
 //!
 //! Accounts go through the XEP-0133 ad-hoc commands `add-user` and `delete-user`; rooms through XEP-0045 (an instant room, then
 //! owner and admin IQs). The stanzas are built and read by pure functions below, so the unit tests need no server.
+//!
+//! Every argument is checked and every stanza is built before the first connection, so bad input costs no login.
+//!
+//! The login (SASL PLAIN) and the add-user form carry passwords. Never turn on debug or trace logging of `tokio_xmpp` in a process
+//! that runs this client: it would write them to the log.
+//!
+//! A new room is locked until its owner configures it. If that configuration fails, the error says so, but the room stays locked
+//! and a later `ensure_room` finds it existing (the server sends status 201 only for the join that creates it) and does not
+//! configure it again. Delete the room on the server and run the call again.
 
-use tokio::sync::OnceCell;
+use std::fmt;
+
+use tokio::sync::Mutex;
 use xmpp_agent_xmpp::{Config, Error, XmppClient};
 use xmpp_parsers::iq::Iq;
-use xmpp_parsers::jid::Jid;
+use xmpp_parsers::jid::{BareJid, Jid};
 use xmpp_parsers::minidom::Element;
 use xmpp_parsers::minidom::rxml::NcName;
 
@@ -22,13 +33,25 @@ const MUC_ADMIN: &str = "http://jabber.org/protocol/muc#admin";
 /// The nick the admin joins a room under, only for as long as it takes to configure it.
 const NICK: &str = "provisioner";
 
-/// Logged in as `<user>@<domain>` on the first call, and kept for the next ones.
+/// Logged in as `<user>@<domain>` on the first call and kept for the next ones. When the session ends for good, the next call logs
+/// in again.
 pub struct XmppAdmin {
     domain: String,
     jid: String,
     password: Secret,
     server: Option<(String, u16)>,
-    client: OnceCell<XmppClient>,
+    client: Mutex<Option<XmppClient>>,
+}
+
+/// Shows no password: `Secret` hides itself, and the client has nothing worth printing.
+impl fmt::Debug for XmppAdmin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("XmppAdmin")
+            .field("jid", &self.jid)
+            .field("server", &self.server)
+            .field("password", &self.password)
+            .finish_non_exhaustive()
+    }
 }
 
 impl XmppAdmin {
@@ -39,44 +62,55 @@ impl XmppAdmin {
             jid: format!("{user}@{domain}"),
             password,
             server,
-            client: OnceCell::new(),
+            client: Mutex::new(None),
         }
     }
 
-    async fn client(&self) -> Result<&XmppClient, AdminError> {
-        self.client
-            .get_or_try_init(|| async {
-                let cfg = Config {
-                    jid: self.jid.clone(),
-                    password: self.password.expose().to_string(),
-                    server: self.server.clone(),
-                };
-                let (client, mut events) = XmppClient::connect(cfg)
-                    .await
-                    .map_err(|e| step("admin login", e))?;
-                // The connection stalls when its event channel is full; the admin has no use for the events.
-                tokio::spawn(async move { while events.recv().await.is_some() {} });
-                Ok(client)
-            })
+    /// The logged-in client, connecting first when there is none. One login at a time: concurrent callers wait for it.
+    async fn client(&self) -> Result<XmppClient, AdminError> {
+        let mut slot = self.client.lock().await;
+        if let Some(client) = slot.as_ref() {
+            return Ok(client.clone());
+        }
+        let cfg = Config {
+            jid: self.jid.clone(),
+            password: self.password.expose().to_string(),
+            server: self.server.clone(),
+        };
+        let (client, mut events) = XmppClient::connect(cfg)
             .await
+            .map_err(|e| step("admin login", e))?;
+        // The connection stalls when its event channel is full; the admin has no use for the events.
+        tokio::spawn(async move { while events.recv().await.is_some() {} });
+        *slot = Some(client.clone());
+        Ok(client)
+    }
+
+    /// A failure of `what`. A lost session drops the client, so that the next call logs in again.
+    async fn fail(&self, what: &str, e: Error) -> AdminError {
+        if matches!(e, Error::Disconnected) {
+            *self.client.lock().await = None;
+        }
+        step(what, e)
+    }
+
+    /// Send an iq built before any connection and return the result.
+    async fn call(&self, what: &str, iq: Iq) -> Result<Iq, AdminError> {
+        let client = self.client().await?;
+        match client.iq(iq).await {
+            Ok(reply) => Ok(reply),
+            Err(e) => Err(self.fail(what, e).await),
+        }
     }
 
     /// Run an ad-hoc command in its two steps: execute, then complete with the form.
     async fn command(&self, node: &str, fields: &[(&str, &[&str])]) -> Result<(), AdminError> {
-        let client = self.client().await?;
         let node = format!("{ADMIN_NODE}{node}");
-        let first = client
-            .iq(set_iq(&self.domain, command(&node, None, &[])?)?)
-            .await
-            .map_err(|e| step(&node, e))?;
+        let execute = set_iq(&self.domain, command(&node, None, &[])?)?;
+        let first = self.call(&node, execute).await?;
         let session = session_id(&first)?;
-        let done = client
-            .iq(set_iq(
-                &self.domain,
-                command(&node, Some(&session), fields)?,
-            )?)
-            .await
-            .map_err(|e| step(&node, e))?;
+        let complete = set_iq(&self.domain, command(&node, Some(&session), fields)?)?;
+        let done = self.call(&node, complete).await?;
         completed(&done, &node)
     }
 }
@@ -84,6 +118,17 @@ impl XmppAdmin {
 /// An attribute name. Every call passes a literal, so the check cannot fail.
 fn nc(name: &'static str) -> NcName {
     NcName::try_from(name).expect("a literal attribute name is a valid NcName")
+}
+
+/// A bare JID, or the reason it is none.
+fn bare(jid: &str) -> Result<BareJid, AdminError> {
+    jid.parse()
+        .map_err(|e| AdminError::new(format!("bad address {jid:?}: {e}")))
+}
+
+/// The text of a server note, safe to log: no control characters, at most 200 characters.
+fn clean(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).take(200).collect()
 }
 
 /// A failure of `what`, in words that carry no stanza and no secret.
@@ -95,9 +140,8 @@ fn set_iq(to: &str, payload: Element) -> Result<Iq, AdminError> {
     let mut id = [0u8; 8];
     getrandom::fill(&mut id).map_err(|e| AdminError::new(format!("random id: {e}")))?;
     let id: String = id.iter().map(|b| format!("{b:02x}")).collect();
-    let to: Jid = to
-        .parse()
-        .map_err(|e| AdminError::new(format!("bad address {to:?}: {e}")))?;
+    let to: BareJid = bare(to)?;
+    let to = Jid::from(to);
     Ok(Iq::Set {
         from: None,
         to: Some(to),
@@ -156,7 +200,7 @@ fn completed(done: &Iq, node: &str) -> Result<(), AdminError> {
     let notes: Vec<String> = c
         .children()
         .filter(|n| n.name() == "note" && n.attr("type") == Some("error"))
-        .map(|n| n.text())
+        .map(|n| clean(&n.text()))
         .collect();
     if c.is("command", COMMANDS) && c.attr("status") == Some("completed") && notes.is_empty() {
         return Ok(());
@@ -193,6 +237,7 @@ fn affiliation(room: &str, jid: &str, affiliation: Affiliation) -> Result<Iq, Ad
 
 impl Admin for XmppAdmin {
     async fn add_user(&self, jid: &str, password: &str) -> Result<(), AdminError> {
+        bare(jid)?;
         self.command(
             "add-user",
             &[
@@ -205,30 +250,28 @@ impl Admin for XmppAdmin {
     }
 
     async fn delete_user(&self, jid: &str) -> Result<(), AdminError> {
+        bare(jid)?;
         self.command("delete-user", &[("accountjids", &[jid])])
             .await
     }
 
     async fn ensure_room(&self, room: &str) -> Result<bool, AdminError> {
+        let config = owner_config(room)?; // before any connection
         let client = self.client().await?;
-        let created = client
-            .join_room_created(room, NICK)
-            .await
-            .map_err(|e| step("join room", e))?;
+        let created = match client.join_room_created(room, NICK).await {
+            Ok(created) => created,
+            Err(e) => return Err(self.fail("join room", e).await),
+        };
         // A room that already exists keeps its configuration; only a new, locked room is configured.
         let configured = if created {
-            client
-                .iq(owner_config(room)?)
-                .await
-                .map(|_| ())
-                .map_err(|e| step("configure room", e))
+            self.call("configure room", config).await.map(|_| ())
         } else {
             Ok(())
         };
-        let left = client
-            .leave_room(room, NICK)
-            .await
-            .map_err(|e| step("leave room", e));
+        let left = match client.leave_room(room, NICK).await {
+            Ok(()) => Ok(()),
+            Err(e) => Err(self.fail("leave room", e).await),
+        };
         configured?;
         left?;
         Ok(created)
@@ -240,12 +283,9 @@ impl Admin for XmppAdmin {
         jid: &str,
         affiliation_: Affiliation,
     ) -> Result<(), AdminError> {
-        let client = self.client().await?;
-        client
-            .iq(affiliation(room, jid, affiliation_)?)
-            .await
-            .map(|_| ())
-            .map_err(|e| step("set affiliation", e))
+        bare(jid)?;
+        let iq = affiliation(room, jid, affiliation_)?; // before any connection
+        self.call("set affiliation", iq).await.map(|_| ())
     }
 }
 
@@ -261,10 +301,6 @@ mod tests {
         result(&format!(
             "<iq xmlns='jabber:client' type='result' id='a' from='example.org'><command xmlns='{COMMANDS}' node='n' sessionid='s1' status='{status}'>{extra}</command></iq>"
         ))
-    }
-
-    fn text(e: &Element) -> String {
-        String::from(e)
     }
 
     #[test]
@@ -345,12 +381,57 @@ mod tests {
         assert!(set_iq("", Element::bare("a", "b")).is_err());
     }
 
+    fn offline() -> XmppAdmin {
+        // nothing listens on port 1: a connection attempt would not return within the test's deadline
+        XmppAdmin::new(
+            "example.org",
+            "provisioner",
+            Secret::new("hunter2-xyz"),
+            Some(("127.0.0.1".into(), 1)),
+        )
+    }
+
     #[test]
-    fn debug_of_the_admin_state_should_not_be_needed_and_the_text_should_hide_secrets() {
-        // the stanza text of an add-user form holds the password: nothing but the builders may see it
-        let c = command("n", Some("s"), &[("password", &["hunter2"])]).unwrap();
-        assert!(text(&c).contains("hunter2"));
-        let e = step("n", Error::Server("Forbidden".into()));
-        assert!(!e.to_string().contains("hunter2"));
+    fn debug_should_not_show_the_password() {
+        let shown = format!("{:?}", offline());
+        assert!(!shown.contains("hunter2-xyz"), "{shown}");
+        assert!(shown.contains("provisioner@example.org"), "{shown}");
+    }
+
+    /// The call must return at once: an attempt to connect to port 1 would not.
+    async fn quick<T>(f: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(std::time::Duration::from_secs(2), f)
+            .await
+            .expect("the call tried to connect")
+    }
+
+    #[tokio::test]
+    async fn bad_arguments_should_fail_before_any_connection() {
+        let admin = offline();
+        let e = quick(admin.add_user("not a jid", "pw")).await.unwrap_err();
+        assert!(e.to_string().contains("bad address"), "{e}");
+        assert!(quick(admin.delete_user("@@")).await.is_err());
+        assert!(quick(admin.ensure_room("no room")).await.is_err());
+        let e = quick(admin.set_affiliation("r@rooms.example.org", "bad jid", Affiliation::Member))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("bad address"), "{e}");
+        assert!(
+            quick(admin.set_affiliation("bad room", "u@example.org", Affiliation::None))
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_server_note_should_be_cut_and_stripped_of_control_characters() {
+        let long = "x".repeat(500);
+        let note = format!("<note type='error'>bad\n\tred {long}</note>");
+        let e = completed(&answer("completed", &note), "n")
+            .unwrap_err()
+            .to_string();
+        assert!(!e.contains(['\n', '\t']), "{e:?}");
+        assert!(e.starts_with("n: badred x"), "{e}");
+        assert!(e.chars().count() < 260, "{}", e.chars().count());
     }
 }
