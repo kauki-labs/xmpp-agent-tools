@@ -285,13 +285,13 @@ fn fetch_should_refuse_a_url_that_is_not_https_before_any_connection() {
 #[test]
 fn fetch_should_refuse_credentials_in_the_url_and_never_print_the_url() {
     for text in [
-        "https://user:pw-secret@localhost:1/d.json?token=tok-secret",
-        "https://user@localhost:1/d.json?token=tok-secret",
+        "https://usr-xyz:pw-secret@localhost:1/d.json?token=tok-secret",
+        "https://usr-xyz@localhost:1/d.json?token=tok-secret",
     ] {
         let error = fetch(text, &FetchOptions::default()).unwrap_err();
         assert_eq!(error, FetchError::Credentials, "{text}");
         let shown = error.to_string();
-        for secret in ["pw-secret", "tok-secret", "localhost", "user"] {
+        for secret in ["pw-secret", "tok-secret", "localhost", "usr-xyz"] {
             assert!(!shown.contains(secret), "{shown}");
         }
     }
