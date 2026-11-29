@@ -24,7 +24,7 @@ xmpp-agent-xmpp = { path = "../xmpp-agent-xmpp" }
 xmpp-parsers.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 serde_json.workspace = true
 rcgen.workspace = true
 reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }

@@ -19,6 +19,7 @@ mod http;
 mod prosody;
 mod provision;
 mod service;
+mod session;
 mod settings;
 mod token;
 mod validate;
@@ -33,6 +34,7 @@ pub use service::{
     Created, Request, Response, RoomAffiliation, RoomBackend, Service, ServiceConfig,
     TokenVerifier,
 };
+pub use session::XmppSession;
 pub use settings::{Settings, SettingsError, parse_tokens};
 pub use token::{StaticTokenVerifier, constant_time_eq};
 pub use validate::{AgentJid, Assignable, RoomName};
