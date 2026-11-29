@@ -3074,17 +3074,21 @@ dependencies = [
 name = "xmpp-agent-provision"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "getrandom 0.4.3",
  "rstest",
  "serde",
  "serde_json",
  "tokio",
+ "xmpp-agent-xmpp",
+ "xmpp-parsers",
 ]
 
 [[package]]
 name = "xmpp-agent-rights"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.3",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -3095,6 +3099,9 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-rustls",
+ "xmpp-agent-provision",
+ "xmpp-agent-xmpp",
+ "xmpp-parsers",
 ]
 
 [[package]]
