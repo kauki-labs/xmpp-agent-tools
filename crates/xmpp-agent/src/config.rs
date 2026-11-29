@@ -261,6 +261,38 @@ fn bare_jid(field: &'static str, jid: &str) -> Result<String, ConfigError> {
     }
 }
 
+/// A bare `org_` room JID: the rule of the rights service for its control room, so that both sides accept the same value.
+fn control_room(room: &str) -> Result<String, ConfigError> {
+    let bad = || {
+        invalid(
+            "control_room",
+            "must be a bare org room JID: org_<name>@<host>",
+        )
+    };
+    let (local, host) = room.split_once('@').ok_or_else(bad)?;
+    let local_ok = local.starts_with("org_")
+        && local.len() <= 32
+        && local
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'));
+    let host_ok = !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+        });
+    if local_ok && host_ok {
+        Ok(room.to_owned())
+    } else {
+        Err(bad())
+    }
+}
+
 fn bare_list(field: &'static str, jids: &[String]) -> Result<Vec<String>, ConfigError> {
     let mut out: Vec<String> = Vec::new();
     for jid in jids {
@@ -373,6 +405,64 @@ impl Settings {
             return Err(invalid("agent_command", "must not be empty"));
         }
 
+        let mode = match set(&env.mode)
+            .or_else(|| raw.mode.clone())
+            .filter(|m| !m.is_empty())
+        {
+            None => PermissionMode::default(),
+            Some(name) => match name.as_str() {
+                "default" => PermissionMode::Default,
+                "acceptEdits" => PermissionMode::AcceptEdits,
+                "plan" => PermissionMode::Plan,
+                // bypassPermissions and auto cannot be gated by the approvals, so they are not on the list
+                _ => return Err(invalid("mode", "must be one of default, acceptEdits, plan")),
+            },
+        };
+
+        let control_room = match set(&env.control_room).or_else(|| raw.control_room.clone()) {
+            Some(room) => Some(control_room(&room)?),
+            None => None,
+        };
+
+        let names = match set(&env.capabilities) {
+            Some(list) => split_list(&list),
+            None => raw.capabilities.clone().unwrap_or_default(),
+        };
+        let mut capabilities: Vec<Capability> = Vec::new();
+        for name in &names {
+            let capability = match name.as_str() {
+                "rooms" => Capability::Rooms,
+                "directory" => Capability::Directory,
+                other => {
+                    return Err(invalid(
+                        "capabilities",
+                        &format!("unknown capability {other:?}; known: rooms, directory"),
+                    ));
+                }
+            };
+            if !capabilities.contains(&capability) {
+                capabilities.push(capability);
+            }
+        }
+        let directory_document = set(&env.directory_document)
+            .or_else(|| raw.directory.as_ref().and_then(|d| d.document.clone()))
+            .map(PathBuf::from);
+        let rooms_config = set(&env.rooms_config)
+            .or_else(|| raw.rooms.as_ref().and_then(|r| r.config.clone()))
+            .map(PathBuf::from);
+        if capabilities.contains(&Capability::Directory) && directory_document.is_none() {
+            return Err(invalid(
+                "directory.document",
+                "the directory capability needs the path of the directory document",
+            ));
+        }
+        if capabilities.contains(&Capability::Rooms) && rooms_config.is_none() {
+            return Err(invalid(
+                "rooms.config",
+                "the rooms capability needs the path of the rooms config file",
+            ));
+        }
+
         Ok(Self {
             jid,
             password: Secret::new(password),
@@ -396,11 +486,11 @@ impl Settings {
             log_path: set(&env.log_path)
                 .or_else(|| raw.log_path.clone())
                 .map(PathBuf::from),
-            mode: PermissionMode::default(),
-            control_room: None,
-            capabilities: Vec::new(),
-            directory_document: None,
-            rooms_config: None,
+            mode,
+            control_room,
+            capabilities,
+            directory_document,
+            rooms_config,
         })
     }
 
@@ -928,6 +1018,19 @@ config = "/etc/xat/rooms.toml"
         assert!(s.capabilities.is_empty());
         assert_eq!(s.directory_document, None);
         assert_eq!(s.rooms_config, None);
+    }
+
+    #[test]
+    fn a_permission_mode_should_name_itself_as_the_harness_does_and_every_name_should_load() {
+        for (name, mode) in [
+            ("default", PermissionMode::Default),
+            ("acceptEdits", PermissionMode::AcceptEdits),
+            ("plan", PermissionMode::Plan),
+        ] {
+            assert_eq!(mode.as_str(), name);
+            let s = load(&with(&format!("mode = \"{name}\"\n")), &Env::default()).expect("loads");
+            assert_eq!(s.mode, mode, "{name}");
+        }
     }
 
     #[test]

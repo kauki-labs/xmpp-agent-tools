@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::config::Settings;
+use crate::config::{Capability, Settings};
 
 /// One entry of the `mcpServers` of an ACP `session/new`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,8 +15,38 @@ pub struct McpServer {
 }
 
 /// The servers the granted capabilities add. `exe` is this binary, which serves the directory tools.
-pub fn mcp_servers(_settings: &Settings, _exe: &Path) -> Vec<McpServer> {
-    Vec::new()
+pub fn mcp_servers(settings: &Settings, exe: &Path) -> Vec<McpServer> {
+    let path = |p: &Path| p.to_string_lossy().into_owned();
+    settings
+        .capabilities
+        .iter()
+        .filter_map(|capability| match capability {
+            // The rooms server reads its rights URL and token from its own config file: only the path goes here, never a secret.
+            Capability::Rooms => settings.rooms_config.as_deref().map(|config| McpServer {
+                name: "rooms".to_owned(),
+                command: "xmpp-agent-rooms".to_owned(),
+                args: vec![
+                    "--config".to_owned(),
+                    path(config),
+                    "--capabilities".to_owned(),
+                    "rooms".to_owned(),
+                    "mcp".to_owned(),
+                ],
+                env: Vec::new(),
+            }),
+            Capability::Directory => {
+                settings
+                    .directory_document
+                    .as_deref()
+                    .map(|document| McpServer {
+                        name: "directory".to_owned(),
+                        command: path(exe),
+                        args: vec!["mcp".to_owned(), "--directory".to_owned(), path(document)],
+                        env: Vec::new(),
+                    })
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
