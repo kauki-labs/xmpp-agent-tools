@@ -50,6 +50,11 @@ fn read_env() -> Env {
         cwd: var("XAT_CWD"),
         approval_timeout_secs: var("XAT_APPROVAL_TIMEOUT_SECS"),
         log_path: var("XAT_LOG_PATH"),
+        mode: var("XAT_MODE"),
+        control_room: var("XAT_CONTROL_ROOM"),
+        capabilities: var("XAT_CAPABILITIES"),
+        directory_document: var("XAT_DIRECTORY_DOCUMENT"),
+        rooms_config: var("XAT_ROOMS_CONFIG"),
     }
 }
 

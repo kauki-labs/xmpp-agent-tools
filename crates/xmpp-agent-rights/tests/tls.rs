@@ -153,3 +153,55 @@ fn tls_acceptor_should_refuse_input_that_is_not_a_certificate_and_key() {
     }
     assert!(tls_acceptor(cert.as_bytes(), key.as_bytes()).is_ok());
 }
+
+#[tokio::test]
+async fn serve_should_close_a_connection_at_once_when_the_limit_is_reached() {
+    use tokio::io::AsyncReadExt;
+    let (cert_pem, key_pem) = pair();
+    let service = Service::new(
+        ServiceConfig {
+            control_room: CONTROL.to_owned(),
+            domain: "chat.example.org".to_owned(),
+        },
+        Arc::new(StaticTokenVerifier::default().with(TOKEN, ADMIN)),
+        Arc::new(FakeAffiliations::default().with(CONTROL, ADMIN, RoomAffiliation::Admin)),
+        Arc::new(FakeBackend::new("rooms.example.org")),
+        Arc::new(FakeAudit::default()),
+    )
+    .unwrap();
+    let acceptor = tls_acceptor(cert_pem.as_bytes(), key_pem.as_bytes()).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let limits = Limits {
+        max_connections: 1,
+        ..Limits::standard()
+    };
+    tokio::spawn(serve(listener, acceptor, Arc::new(service), limits));
+
+    // the first connection holds the only place: it never starts the handshake
+    let first = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut second = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let mut byte = [0u8; 1];
+    let read = tokio::time::timeout(Duration::from_secs(2), second.read(&mut byte)).await;
+    assert!(
+        matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+        "the second connection was not closed: {read:?}"
+    );
+
+    // a place that is freed is used again
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let response = client(Some(&cert_pem))
+        .post(format!("https://localhost:{port}/v1/rooms"))
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .body(r#"{"name":"plans"}"#)
+        .send()
+        .await
+        .expect("a request after the place is free");
+    assert_eq!(response.status(), 200);
+}

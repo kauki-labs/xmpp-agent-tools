@@ -7,22 +7,29 @@ license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "xmpp-agent-rights"
+path = "src/main.rs"
+
 [dependencies]
+clap.workspace = true
 getrandom.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
+serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 tokio-rustls.workspace = true
+toml.workspace = true
 xmpp-agent-provision = { path = "../xmpp-agent-provision" }
 xmpp-agent-xmpp = { path = "../xmpp-agent-xmpp" }
 xmpp-parsers.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 serde_json.workspace = true
 rcgen.workspace = true
 reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
