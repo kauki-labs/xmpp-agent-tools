@@ -40,3 +40,31 @@ impl Chat for XmppClient {
             .map_err(|e| ChatError(e.to_string()))
     }
 }
+
+/// The chat side of one room: every message goes to the room as a groupchat message, whatever `to` names, and a chat state is not
+/// sent. The loop of a room names the room as `to`.
+#[derive(Clone)]
+pub struct RoomChat {
+    client: XmppClient,
+}
+
+impl RoomChat {
+    /// Send through this connection.
+    pub fn new(client: XmppClient) -> Self {
+        Self { client }
+    }
+}
+
+impl Chat for RoomChat {
+    async fn send(&self, to: &str, body: &str) -> Result<(), ChatError> {
+        self.client
+            .send_groupchat(to, body)
+            .await
+            .map(|_| ())
+            .map_err(|e| ChatError(e.to_string()))
+    }
+
+    async fn state(&self, _to: &str, _state: &str) -> Result<(), ChatError> {
+        Ok(())
+    }
+}

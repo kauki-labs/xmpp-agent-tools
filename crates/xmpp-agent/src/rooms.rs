@@ -99,8 +99,17 @@ pub enum Route<'a> {
 /// Where `event` goes, given the rooms that were joined. A room message goes to its room only when the room was joined; a change of the
 /// connection goes to all; a direct message, a presence, a reaction and the rest are dropped.
 pub fn route_event<'a>(event: &Event, rooms: &'a [String]) -> Route<'a> {
-    let _ = (event, rooms);
-    Route::Drop
+    match event {
+        Event::Groupchat { room, .. } => rooms
+            .iter()
+            .find(|joined| *joined == room)
+            .map_or(Route::Drop, |joined| Route::Room(joined)),
+        Event::Reconnecting | Event::Reconnected { .. } | Event::Disconnected(_) => Route::All,
+        Event::Chat { .. }
+        | Event::Reaction { .. }
+        | Event::ChatState { .. }
+        | Event::Presence { .. } => Route::Drop,
+    }
 }
 
 /// Whether the account named by this JID is another agent: `bot-<name>` or `sbx-<id>-<epoch>`, the names the provisioner makes.
