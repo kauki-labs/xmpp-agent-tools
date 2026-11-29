@@ -3016,12 +3016,17 @@ name = "xmpp-agent"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "rcgen",
  "rmcp",
  "rstest",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-rustls",
  "toml",
+ "ureq",
  "xmpp-agent",
  "xmpp-agent-acp",
  "xmpp-agent-approvals",

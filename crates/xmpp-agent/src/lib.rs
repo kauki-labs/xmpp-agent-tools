@@ -7,6 +7,7 @@
 pub mod chat;
 pub mod config;
 pub mod directory_tools;
+pub mod directory_url;
 pub mod discovery;
 pub mod format;
 pub mod launch;
