@@ -1,0 +1,126 @@
+//! The MCP servers of a session, built from the settings.
+
+use std::path::Path;
+
+use crate::config::Settings;
+
+/// One entry of the `mcpServers` of an ACP `session/new`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServer {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    /// Environment of the server. Always empty: a secret never goes through here.
+    pub env: Vec<(String, String)>,
+}
+
+/// The servers the granted capabilities add. `exe` is this binary, which serves the directory tools.
+pub fn mcp_servers(_settings: &Settings, _exe: &Path) -> Vec<McpServer> {
+    Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::config::{Capability, PermissionMode, Secret};
+
+    fn settings(capabilities: Vec<Capability>) -> Settings {
+        Settings {
+            jid: "agent@chat.example.org".to_owned(),
+            password: Secret::new("pw-launch-secret-31".to_owned()),
+            server: None,
+            agent_command: "claude-agent-acp".to_owned(),
+            agent_args: Vec::new(),
+            entrypoint: "sandy".to_owned(),
+            cwd: PathBuf::from("."),
+            allowed: vec!["alice@chat.example.org".to_owned()],
+            approvers: vec!["alice@chat.example.org".to_owned()],
+            approval_timeout: Duration::from_secs(600),
+            agent_start_timeout: Duration::from_secs(60),
+            log_path: None,
+            mode: PermissionMode::Default,
+            control_room: None,
+            capabilities,
+            directory_document: Some(PathBuf::from("/etc/xat/directory.json")),
+            rooms_config: Some(PathBuf::from("/etc/xat/rooms.toml")),
+        }
+    }
+
+    const EXE: &str = "/opt/xat/bin/xmpp-agent";
+
+    #[test]
+    fn no_capability_should_add_no_server() {
+        assert!(mcp_servers(&settings(vec![]), Path::new(EXE)).is_empty());
+    }
+
+    #[test]
+    fn the_directory_capability_should_start_this_binary_with_the_document() {
+        let servers = mcp_servers(&settings(vec![Capability::Directory]), Path::new(EXE));
+        assert_eq!(
+            servers,
+            [McpServer {
+                name: "directory".to_owned(),
+                command: EXE.to_owned(),
+                args: ["mcp", "--directory", "/etc/xat/directory.json"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                env: Vec::new(),
+            }]
+        );
+    }
+
+    #[test]
+    fn the_rooms_capability_should_start_the_rooms_server_with_its_config_file_and_the_capability()
+    {
+        let servers = mcp_servers(&settings(vec![Capability::Rooms]), Path::new(EXE));
+        assert_eq!(
+            servers,
+            [McpServer {
+                name: "rooms".to_owned(),
+                command: "xmpp-agent-rooms".to_owned(),
+                args: [
+                    "--config",
+                    "/etc/xat/rooms.toml",
+                    "--capabilities",
+                    "rooms",
+                    "mcp"
+                ]
+                .map(str::to_owned)
+                .to_vec(),
+                env: Vec::new(),
+            }]
+        );
+    }
+
+    #[test]
+    fn both_capabilities_should_add_both_servers_in_the_order_of_the_capabilities() {
+        let both = mcp_servers(
+            &settings(vec![Capability::Rooms, Capability::Directory]),
+            Path::new(EXE),
+        );
+        let names: Vec<_> = both.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["rooms", "directory"]);
+    }
+
+    #[test]
+    fn a_capability_without_its_path_should_add_no_server() {
+        let mut s = settings(vec![Capability::Rooms, Capability::Directory]);
+        s.directory_document = None;
+        s.rooms_config = None;
+        assert!(mcp_servers(&s, Path::new(EXE)).is_empty());
+    }
+
+    #[test]
+    fn no_server_should_carry_a_secret_in_its_arguments_or_environment() {
+        let s = settings(vec![Capability::Rooms, Capability::Directory]);
+        for server in mcp_servers(&s, Path::new(EXE)) {
+            assert!(server.env.is_empty(), "{server:?}");
+            let shown = format!("{server:?}");
+            assert!(!shown.contains(s.password.expose()), "{shown}");
+            assert!(!shown.contains("token"), "{shown}");
+        }
+    }
+}
