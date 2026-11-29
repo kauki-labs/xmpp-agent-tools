@@ -105,7 +105,7 @@ async fn service_should_answer_401_when_the_token_is_missing_malformed_or_unknow
         Some("Basic abc".to_owned()),
         Some("Bearer".to_owned()),
         Some("Bearer ".to_owned()),
-        Some("bearer s3cr3t-token-value".to_owned()),
+        Some("Token s3cr3t-token-value".to_owned()),
         Some("Bearer s3cr3t-token-value extra".to_owned()),
         Some("Bearer nope".to_owned()),
     ];

@@ -6,14 +6,28 @@ const MAX_ROOM_NAME_CHARS: usize = 32;
 /// Rooms whose names start with this prefix belong to the organization and are not created or changed through the service.
 const RESERVED_PREFIX: &str = "org_";
 
+/// Whether the text is a lowercase host name: dot-separated labels of `[a-z0-9-]`, none empty, none starting or ending with `-`.
+pub(crate) fn is_host(text: &str) -> bool {
+    !text.is_empty()
+        && text.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
 /// A room name that passed validation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoomName(String);
 
 impl RoomName {
-    /// Accept `[a-z0-9_]{1,32}` that does not start with `org_`.
+    /// Accept `[a-z0-9][a-z0-9_]{0,31}` that does not start with `org_`, as the provisioner does.
     pub fn parse(input: &str) -> Option<Self> {
         let well_formed = (1..=MAX_ROOM_NAME_CHARS).contains(&input.len())
+            && input.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
             && input
                 .bytes()
                 .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'));
@@ -75,6 +89,14 @@ pub enum Assignable {
 }
 
 impl Assignable {
+    /// The wire value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Member => "member",
+            Self::None => "none",
+        }
+    }
+
     /// Accept `member` or `none`.
     pub fn parse(input: &str) -> Option<Self> {
         match input {

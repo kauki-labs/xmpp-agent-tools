@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use crate::validate::{AgentJid, Assignable, RoomName};
+use crate::validate::{AgentJid, Assignable, RoomName, is_host};
 
 /// One HTTP request, as data.
 #[derive(Clone, PartialEq, Eq)]
@@ -28,7 +28,10 @@ impl fmt::Debug for Request {
         f.debug_struct("Request")
             .field("method", &self.method)
             .field("path", &self.path)
-            .field("authorization", &self.authorization)
+            .field(
+                "authorization",
+                &self.authorization.as_ref().map(|_| "<redacted>"),
+            )
             .field("body", &self.body)
             .finish()
     }
@@ -74,7 +77,12 @@ pub enum BackendErrorKind {
 impl BackendErrorKind {
     /// The name for the audit log.
     pub fn as_str(self) -> &'static str {
-        "other"
+        match self {
+            Self::Timeout => "timeout",
+            Self::Refused => "refused",
+            Self::NotFound => "not_found",
+            Self::Other => "other",
+        }
     }
 }
 
@@ -212,6 +220,22 @@ impl Service {
         provisioner: Arc<dyn RoomBackend>,
         audit: Arc<dyn AuditLog>,
     ) -> Result<Self, ConfigError> {
+        let control_room_ok = match config.control_room.split_once('@') {
+            Some((local, host)) => {
+                local.starts_with("org_")
+                    && local.len() <= 32
+                    && local
+                        .bytes()
+                        .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+                    && is_host(host)
+            }
+            None => false,
+        };
+        match (control_room_ok, is_host(&config.domain)) {
+            (false, _) => return Err(ConfigError::ControlRoom),
+            (true, false) => return Err(ConfigError::Domain),
+            (true, true) => {}
+        }
         Ok(Self {
             config,
             verifier,
@@ -223,47 +247,53 @@ impl Service {
 
     /// Answer one request.
     pub async fn handle(&self, request: &Request) -> Response {
-        let (operation, caller, response) = self.route(request).await;
+        let (operation, caller, done) = self.route(request).await;
         self.audit.record(&AuditEntry {
             caller,
             operation,
-            target: None,
-            status: Some(response.status),
-            detail: None,
+            target: done.target,
+            status: Some(done.response.status),
+            detail: done.detail,
         });
-        response
+        done.response
     }
 
-    async fn route(&self, request: &Request) -> (&'static str, Option<String>, Response) {
+    async fn route(&self, request: &Request) -> (&'static str, Option<String>, Done) {
         let segments: Vec<&str> = request.path.split('/').collect();
         let (operation, room) = match segments.as_slice() {
             ["", "v1", "rooms"] => ("room_create", None),
             ["", "v1", "rooms", room, "members"] => ("room_assign", Some(*room)),
-            _ => return ("unknown", None, failure(404, "not found")),
+            _ => return ("unknown", None, Done::refused(404, "not found")),
         };
         if request.method != "POST" {
-            return (operation, None, failure(405, "method not allowed"));
+            return (operation, None, Done::refused(405, "method not allowed"));
         }
         let Some(caller) = self.verifier_caller(request).await else {
-            return (operation, None, failure(401, "unauthorized"));
+            return (operation, None, Done::refused(401, "unauthorized"));
         };
-        let response = match self.is_allowed(&caller).await {
+        let done = match self.is_allowed(&caller).await {
             Ok(true) => match room {
-                None => self.create(&request.body).await,
-                Some(room) => self.assign(room, &request.body).await,
+                None => self.create(operation, &caller, &request.body).await,
+                Some(room) => self.assign(operation, &caller, room, &request.body).await,
             },
-            Ok(false) => failure(403, "forbidden"),
-            Err(BackendError { .. }) => failure(503, "the rights could not be checked"),
+            Ok(false) => Done::refused(403, "forbidden"),
+            Err(error) => Done {
+                detail: Some(error.kind.as_str()),
+                ..Done::refused(503, "the rights could not be checked")
+            },
         };
-        (operation, Some(caller), response)
+        (operation, Some(caller), done)
     }
 
     /// The JID bound to the bearer token, or `None` when there is no well-formed, known token.
     async fn verifier_caller(&self, request: &Request) -> Option<String> {
-        let token = request.authorization.as_deref()?.strip_prefix("Bearer ")?;
-        match token.is_empty() || token.contains(char::is_whitespace) {
-            true => None,
-            false => self.verifier.verify(token).await,
+        let (scheme, token) = request.authorization.as_deref()?.split_once(' ')?;
+        match scheme.eq_ignore_ascii_case("bearer")
+            && !token.is_empty()
+            && !token.contains(char::is_whitespace)
+        {
+            true => self.verifier.verify(token).await,
+            false => None,
         }
     }
 
@@ -278,45 +308,105 @@ impl Service {
         ))
     }
 
-    async fn create(&self, body: &str) -> Response {
+    /// Write the entry that says a state-changing call is about to happen, so a crash after it leaves a trace.
+    fn attempt(&self, operation: &'static str, caller: &str, target: &str) {
+        self.audit.record(&AuditEntry {
+            caller: Some(caller.to_owned()),
+            operation,
+            target: Some(target.to_owned()),
+            status: None,
+            detail: None,
+        });
+    }
+
+    async fn create(&self, operation: &'static str, caller: &str, body: &str) -> Done {
         let Some(name) = field(body, "name").as_deref().and_then(RoomName::parse) else {
-            return failure(400, "invalid room name");
+            return Done::invalid("room_name", "invalid room name");
         };
+        let target = name.as_str().to_owned();
+        self.attempt(operation, caller, &target);
         match self.provisioner.create_room(&name).await {
-            Ok(created) => Response {
-                status: 200,
-                body: json!({"room": created.room, "created": created.created}).to_string(),
+            Ok(created) => Done {
+                target: Some(target),
+                ..Done::ok(json!({"room": created.room, "created": created.created}).to_string())
             },
-            Err(BackendError { .. }) => failure(502, OPERATION_FAILED),
+            Err(error) => Done::backend_failed(target, error),
         }
     }
 
-    async fn assign(&self, room: &str, body: &str) -> Response {
+    async fn assign(&self, operation: &'static str, caller: &str, room: &str, body: &str) -> Done {
         let Some(room) = RoomName::parse(room) else {
-            return failure(400, "invalid room name");
+            return Done::invalid("room_name", "invalid room name");
         };
         let Some(jid) = field(body, "jid")
             .as_deref()
             .and_then(|jid| AgentJid::parse(jid, &self.config.domain))
         else {
-            return failure(400, "invalid jid: only agent accounts can be assigned");
+            return Done::invalid("jid", "invalid jid: only agent accounts can be assigned");
         };
         let Some(affiliation) = field(body, "affiliation")
             .as_deref()
             .and_then(Assignable::parse)
         else {
-            return failure(400, "invalid affiliation: member or none");
+            return Done::invalid("affiliation", "invalid affiliation: member or none");
         };
+        let target = format!(
+            "{} {} {}",
+            room.as_str(),
+            jid.as_str(),
+            affiliation.as_str()
+        );
+        self.attempt(operation, caller, &target);
         match self
             .provisioner
             .set_affiliation(&room, &jid, affiliation)
             .await
         {
-            Ok(()) => Response {
-                status: 200,
-                body: "{}".to_owned(),
+            Ok(()) => Done {
+                target: Some(target),
+                ..Done::ok("{}".to_owned())
             },
-            Err(BackendError { .. }) => failure(502, OPERATION_FAILED),
+            Err(error) => Done::backend_failed(target, error),
+        }
+    }
+}
+
+/// The result of one call: the response and what the audit log learns about it.
+struct Done {
+    response: Response,
+    target: Option<String>,
+    detail: Option<&'static str>,
+}
+
+impl Done {
+    fn ok(body: String) -> Self {
+        Self {
+            response: Response { status: 200, body },
+            target: None,
+            detail: None,
+        }
+    }
+
+    fn refused(status: u16, text: &str) -> Self {
+        Self {
+            response: failure(status, text),
+            target: None,
+            detail: None,
+        }
+    }
+
+    fn invalid(rule: &'static str, text: &str) -> Self {
+        Self {
+            detail: Some(rule),
+            ..Self::refused(400, text)
+        }
+    }
+
+    fn backend_failed(target: String, error: BackendError) -> Self {
+        Self {
+            target: Some(target),
+            detail: Some(error.kind.as_str()),
+            ..Self::refused(502, OPERATION_FAILED)
         }
     }
 }
