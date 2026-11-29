@@ -3,8 +3,14 @@
 use crate::service::{BoxFuture, TokenVerifier};
 
 /// Whether two byte strings are equal, in time that depends only on the longer length.
-pub fn constant_time_eq(_a: &[u8], _b: &[u8]) -> bool {
-    false
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut diff = a.len() ^ b.len();
+    for index in 0..a.len().max(b.len()) {
+        let left = a.get(index).copied().unwrap_or(0);
+        let right = b.get(index).copied().unwrap_or(0);
+        diff |= usize::from(left ^ right);
+    }
+    std::hint::black_box(diff) == 0
 }
 
 /// A verifier over a fixed table of token to JID. The table comes from the identity component or from a file.
@@ -22,8 +28,18 @@ impl StaticTokenVerifier {
 }
 
 impl TokenVerifier for StaticTokenVerifier {
-    fn verify<'a>(&'a self, _token: &'a str) -> BoxFuture<'a, Option<String>> {
-        Box::pin(async move { None })
+    fn verify<'a>(&'a self, token: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            // Every entry is compared, so the time does not say which one matched or how far a guess got.
+            let mut found: Option<&str> = None;
+            for (known, jid) in &self.entries {
+                let same = constant_time_eq(known.as_bytes(), token.as_bytes());
+                if same & found.is_none() {
+                    found = Some(jid);
+                }
+            }
+            found.filter(|_| !token.is_empty()).map(str::to_owned)
+        })
     }
 }
 

@@ -1,13 +1,22 @@
 //! HTTP over TLS: the glue between hyper and [`Service`].
 
+use std::convert::Infallible;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use http_body_util::Full;
-use hyper::body::{Body, Bytes};
-use tokio::net::TcpListener;
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use hyper::StatusCode;
+use hyper::body::{Body, Bytes, Incoming};
+use hyper::header::{self, HeaderValue};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 
 use crate::service::Service;
@@ -58,30 +67,138 @@ impl std::fmt::Display for TlsError {
 impl std::error::Error for TlsError {}
 
 /// Build a TLS acceptor from a PEM certificate chain and a PEM private key.
-pub fn tls_acceptor(_cert_pem: &[u8], _key_pem: &[u8]) -> Result<TlsAcceptor, TlsError> {
-    Err(TlsError::Certificate)
+pub fn tls_acceptor(cert_pem: &[u8], key_pem: &[u8]) -> Result<TlsAcceptor, TlsError> {
+    let certificates: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert_pem)
+        .collect::<Result<_, _>>()
+        .map_err(|_| TlsError::Certificate)?;
+    if certificates.is_empty() {
+        return Err(TlsError::Certificate);
+    }
+    let key = PrivateKeyDer::from_pem_slice(key_pem).map_err(|_| TlsError::Key)?;
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|_| TlsError::Mismatch)?
+        .with_no_client_auth()
+        .with_single_cert(certificates, key)
+        .map_err(|_| TlsError::Mismatch)?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(TlsAcceptor::from(Arc::new(config)))
 }
 
-/// Answer one HTTP request through the service.
+/// Answer one HTTP request through the service. A body over the limit is `413` before anything else, so a caller with no token
+/// costs one header read.
 pub async fn respond<B>(
-    _service: &Service,
-    _limits: &Limits,
-    _request: hyper::Request<B>,
+    service: &Service,
+    limits: &Limits,
+    request: hyper::Request<B>,
 ) -> hyper::Response<Full<Bytes>>
 where
     B: Body + Unpin,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
-    hyper::Response::new(Full::new(Bytes::new()))
+    let (parts, body) = request.into_parts();
+    let limit = limits.max_body_bytes;
+    if body.size_hint().lower() > limit as u64 {
+        return reply(
+            413,
+            r#"{"error":"request body too large"}"#.to_owned(),
+            false,
+        );
+    }
+    let bytes = match Limited::new(body, limit).collect().await {
+        Ok(collected) => collected.to_bytes(),
+        Err(error) => {
+            return match error.downcast_ref::<LengthLimitError>() {
+                Some(_) => reply(
+                    413,
+                    r#"{"error":"request body too large"}"#.to_owned(),
+                    false,
+                ),
+                None => reply(
+                    400,
+                    r#"{"error":"the request body could not be read"}"#.to_owned(),
+                    false,
+                ),
+            };
+        }
+    };
+    let mut authorizations = parts.headers.get_all(header::AUTHORIZATION).iter();
+    let authorization = match (authorizations.next(), authorizations.next()) {
+        (Some(value), None) => value.to_str().ok().map(str::to_owned),
+        _ => None,
+    };
+    let core = crate::service::Request {
+        method: parts.method.as_str().to_owned(),
+        path: parts.uri.path().to_owned(),
+        authorization,
+        body: String::from_utf8_lossy(&bytes).into_owned(),
+    };
+    let response = service.handle(&core).await;
+    reply(response.status, response.body, response.www_authenticate)
+}
+
+fn reply(status: u16, body: String, www_authenticate: bool) -> hyper::Response<Full<Bytes>> {
+    let mut response = hyper::Response::new(Full::new(Bytes::from(body)));
+    *response.status_mut() =
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    if www_authenticate {
+        headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    }
+    response
 }
 
 /// Accept TLS connections on `listener` and serve them until the listener fails.
 pub async fn serve(
-    _listener: TcpListener,
-    _acceptor: TlsAcceptor,
-    _service: Arc<Service>,
-    _limits: Limits,
+    listener: TcpListener,
+    acceptor: TlsAcceptor,
+    service: Arc<Service>,
+    limits: Limits,
 ) -> io::Result<()> {
-    Ok(())
+    loop {
+        let (stream, _) = listener.accept().await?;
+        tokio::spawn(connection(
+            stream,
+            acceptor.clone(),
+            Arc::clone(&service),
+            limits,
+        ));
+    }
+}
+
+async fn connection(
+    stream: TcpStream,
+    acceptor: TlsAcceptor,
+    service: Arc<Service>,
+    limits: Limits,
+) {
+    let Ok(Ok(tls)) = timeout(limits.head_timeout, acceptor.accept(stream)).await else {
+        return;
+    };
+    let handler = service_fn(move |request: hyper::Request<Incoming>| {
+        let service = Arc::clone(&service);
+        async move {
+            let answered =
+                timeout(limits.request_timeout, respond(&service, &limits, request)).await;
+            Ok::<_, Infallible>(answered.unwrap_or_else(|_| {
+                reply(
+                    503,
+                    r#"{"error":"the request took too long"}"#.to_owned(),
+                    false,
+                )
+            }))
+        }
+    });
+    let _ = http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(limits.head_timeout)
+        .serve_connection(TokioIo::new(tls), handler)
+        .await;
 }
 
 /// The address a listener is bound to.
