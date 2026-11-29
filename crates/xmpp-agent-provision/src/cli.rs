@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::admin::{Admin, Affiliation};
 use crate::error::{Invalid, ProvisionError};
@@ -17,20 +17,31 @@ use crate::secrets::{Secret, Secrets};
 
 /// Per-run XMPP accounts and rooms on Prosody.
 #[derive(Debug, Parser, PartialEq, Eq)]
-#[command(name = "xmpp-agent-provision", version)]
+#[command(
+    name = "xmpp-agent-provision",
+    version,
+    after_help = "Environment:\n  XMPP_DOMAIN                the domain (same as --domain); required, there is no default\n  XMPP_ORG_GROUPS_FILE       the org groups file (same as --org-groups); required by create, add-bot and reconcile, there is no default\n  XMPP_ADMIN_PASSWORD        the password of provisioner@<domain>\n  XMPP_ADMIN_PASSWORD_FILE   a file with that password instead; only its owner may read it; set one of the two\n\nThe password is never taken from the command line and never printed."
+)]
 pub struct Cli {
     /// The XMPP domain. The admin account is `provisioner@<domain>`.
-    #[arg(long, env = "XMPP_DOMAIN")]
+    #[arg(long, env = "XMPP_DOMAIN", value_name = "DOMAIN (or env XMPP_DOMAIN)")]
     pub domain: String,
     /// Port of the direct-TLS endpoint on the domain's host.
     #[arg(long, default_value_t = 5223)]
     pub port: u16,
-    /// JSON file `{"c-suite": [names], "observer": [names]}`: the org members of every sandbox and bot room. Default: `org-groups.json`
-    /// next to the executable. Read only by `create`, `add-bot` and `reconcile`.
+    /// JSON file `{"c-suite": [names], "observer": [names]}`: the org members of every sandbox and bot room. Required by `create`,
+    /// `add-bot` and `reconcile`, which are the only commands that read it. There is no default.
     #[arg(long, env = "XMPP_ORG_GROUPS_FILE")]
     pub org_groups: Option<PathBuf>,
     #[command(subcommand)]
     pub command: Command,
+}
+
+/// The affiliations `room-assign` can set: never admin or owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum AffiliationArg {
+    Member,
+    None,
 }
 
 /// A subcommand.
@@ -81,8 +92,8 @@ pub enum Command {
     RoomAssign {
         name: String,
         jid: String,
-        #[arg(long, default_value = "member", value_parser = ["member", "none"])]
-        affiliation: String,
+        #[arg(long, value_enum, default_value_t = AffiliationArg::Member)]
+        affiliation: AffiliationArg,
         #[arg(long)]
         allow_org_prefix: bool,
     },
@@ -162,9 +173,9 @@ pub async fn run<A: Admin, S: Secrets>(
             affiliation,
             allow_org_prefix,
         } => {
-            let affiliation = match affiliation.as_str() {
-                "none" => Affiliation::None,
-                _ => Affiliation::Member,
+            let affiliation = match affiliation {
+                AffiliationArg::Member => Affiliation::Member,
+                AffiliationArg::None => Affiliation::None,
             };
             prov.room_assign(name, jid, affiliation, *allow_org_prefix)
                 .await?;
@@ -212,6 +223,47 @@ pub fn exit_code(command: &Command, error: &ProvisionError) -> u8 {
     }
 }
 
+/// The seconds since 1970 of `now`. A clock before 1970 is an error: a sandbox created at 0 would expire at once.
+pub fn epoch_seconds(now: std::time::SystemTime) -> Result<u64, String> {
+    now.duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .map_err(|_| {
+            "the system clock is before 1970; refusing to set an expiry from it".to_string()
+        })
+}
+
+/// Why a secret file was refused although the operating system let us open it: group or other can read it.
+#[derive(Debug)]
+struct TooOpen;
+
+impl std::fmt::Display for TooOpen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("readable by group or other")
+    }
+}
+
+impl std::error::Error for TooOpen {}
+
+/// The text of a secret file. A file that group or other can read is refused, as `ssh` refuses such a key. The file is opened once
+/// and the check is made on the open handle, so the file checked is the file read.
+pub fn read_secret_file(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if file.metadata()?.permissions().mode() & 0o077 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                TooOpen,
+            ));
+        }
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
+}
+
 /// The org members from the text of the org groups file.
 pub fn load_org(json: &str, domain: &str) -> Result<OrgMembers, String> {
     let bad = |why: &str| format!("org groups file: {why}");
@@ -255,10 +307,13 @@ pub fn admin_password(
         (Some(text), None) => secret(text, PASSWORD),
         (None, Some(path)) => {
             let text = read(Path::new(&path)).map_err(|e| {
-                format!(
-                    "cannot read the file named by {PASSWORD_FILE} ({})",
-                    e.kind()
-                )
+                // the refusal of `read_secret_file` and the operating system's own "permission denied" need different advice
+                let why = if e.get_ref().is_some_and(|inner| inner.is::<TooOpen>()) {
+                    "the file must be readable by its owner only, not by group or other".to_string()
+                } else {
+                    e.kind().to_string()
+                };
+                format!("cannot read the file named by {PASSWORD_FILE} ({why})")
             })?;
             let text = text.strip_suffix('\n').unwrap_or(&text);
             let text = text.strip_suffix('\r').unwrap_or(text);
@@ -348,7 +403,7 @@ mod tests {
             Command::RoomAssign {
                 name: "plans".into(),
                 jid: "bot-a@chat.example.org".into(),
-                affiliation: "member".into(),
+                affiliation: AffiliationArg::Member,
                 allow_org_prefix: false
             }
         );
@@ -496,6 +551,87 @@ mod tests {
         let c = command(&["room-assign", "plans", "cs-ann@chat.example.org"]);
         assert!(run(&c, &p, &org, 0, DOM, 5223).await.is_err());
         assert!(p.admin().calls().is_empty());
+    }
+
+    // ---- the clock ----
+
+    #[test]
+    fn epoch_seconds_should_count_from_1970_and_refuse_a_clock_before_it() {
+        use std::time::{Duration, UNIX_EPOCH};
+        assert_eq!(epoch_seconds(UNIX_EPOCH + Duration::from_secs(5)), Ok(5));
+        assert_eq!(epoch_seconds(UNIX_EPOCH), Ok(0));
+        assert!(epoch_seconds(UNIX_EPOCH - Duration::from_secs(5)).is_err());
+    }
+
+    // ---- the secret file ----
+
+    #[cfg(unix)]
+    fn secret_file(mode: u32) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "xat-secret-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, "pw-in-file\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_file_should_be_read_when_only_the_owner_can_read_it() {
+        for mode in [0o600, 0o400] {
+            let path = secret_file(mode);
+            assert_eq!(read_secret_file(&path).unwrap(), "pw-in-file\n", "{mode:o}");
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_file_should_be_refused_when_group_or_other_can_read_it() {
+        for mode in [0o640, 0o604, 0o644, 0o660, 0o666] {
+            let path = secret_file(mode);
+            let e = read_secret_file(&path).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{mode:o}");
+            assert!(!e.to_string().contains("pw-in-file"));
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn a_missing_secret_file_should_say_not_found() {
+        let e = read_secret_file(Path::new("/nonexistent/xat-secret")).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_refused_password_file_should_say_why_without_the_password() {
+        let e = admin_password(
+            |k| (k == "XMPP_ADMIN_PASSWORD_FILE").then(|| "/run/secrets/admin".to_string()),
+            |_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    TooOpen,
+                ))
+            },
+        )
+        .unwrap_err();
+        assert!(e.contains("group or other"), "{e}");
+    }
+
+    #[test]
+    fn an_unreadable_password_file_should_not_get_the_group_or_other_advice() {
+        let e = admin_password(
+            |k| (k == "XMPP_ADMIN_PASSWORD_FILE").then(|| "/run/secrets/admin".to_string()),
+            |_| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+        )
+        .unwrap_err();
+        assert!(e.contains("permission denied"), "{e}");
+        assert!(!e.contains("group or other"), "{e}");
     }
 
     // ---- the check before the login ----

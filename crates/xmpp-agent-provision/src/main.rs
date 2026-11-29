@@ -1,10 +1,12 @@
 //! `xmpp-agent-provision`: see [`xmpp_agent_provision::cli`].
 
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use clap::Parser;
-use xmpp_agent_provision::cli::{Cli, admin_password, exit_code, load_org, precheck, run};
+use xmpp_agent_provision::cli::{
+    Cli, admin_password, epoch_seconds, exit_code, load_org, precheck, read_secret_file, run,
+};
 use xmpp_agent_provision::{OsSecrets, Provisioner, Site, XmppAdmin, org_members};
 
 fn fail(text: impl std::fmt::Display) -> ExitCode {
@@ -23,12 +25,12 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let org = if cli.command.needs_org() {
-        let path = cli.org_groups.clone().unwrap_or_else(|| {
-            std::env::current_exe()
-                .ok()
-                .and_then(|exe| exe.parent().map(|dir| dir.join("org-groups.json")))
-                .unwrap_or_else(|| "org-groups.json".into())
-        });
+        let Some(path) = cli.org_groups.clone() else {
+            eprintln!(
+                "error: this command needs the org groups file: set XMPP_ORG_GROUPS_FILE or pass --org-groups"
+            );
+            return ExitCode::from(2);
+        };
         match std::fs::read_to_string(&path)
             .map_err(|e| {
                 format!(
@@ -48,10 +50,7 @@ fn main() -> ExitCode {
             Err(e) => return fail(e),
         }
     };
-    let password = match admin_password(
-        |k: &str| std::env::var(k).ok(),
-        |p: &std::path::Path| std::fs::read_to_string(p),
-    ) {
+    let password = match admin_password(|k: &str| std::env::var(k).ok(), read_secret_file) {
         Ok(password) => password,
         Err(e) => return fail(e),
     };
@@ -62,10 +61,10 @@ fn main() -> ExitCode {
         Some((cli.domain.clone(), cli.port)),
     );
     let prov = Provisioner::new(admin, OsSecrets, site);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let now = match epoch_seconds(SystemTime::now()) {
+        Ok(now) => now,
+        Err(e) => return fail(e),
+    };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
