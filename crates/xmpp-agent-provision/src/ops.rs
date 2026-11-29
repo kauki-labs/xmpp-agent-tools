@@ -4,7 +4,11 @@ use serde::Serialize;
 
 use crate::admin::{Admin, Affiliation};
 use crate::error::{AdminError, Invalid, ProvisionError};
-use crate::names::{MAX_TTL, assign_target, bot_user, org_jid, room_jid, rooms_for, username};
+#[cfg(test)]
+use crate::names::org_members;
+use crate::names::{
+    MAX_TTL, OrgMembers, assign_target, bot_user, org_jid, room_jid, rooms_for, username,
+};
 use crate::secrets::{Secret, Secrets};
 
 /// The domain of the accounts and the host of the rooms.
@@ -44,7 +48,7 @@ impl Site {
 }
 
 /// A sandbox account.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Created {
     pub jid: String,
     pub password: Secret,
@@ -53,14 +57,14 @@ pub struct Created {
 }
 
 /// An org human.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Human {
     pub jid: String,
     pub password: Secret,
 }
 
 /// A bot account.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bot {
     pub jid: String,
     pub password: Secret,
@@ -101,7 +105,7 @@ impl<A: Admin, S: Secrets> Provisioner<A, S> {
         groups: &[&str],
         ttl: u64,
         now: u64,
-        org: &[String],
+        org: &OrgMembers,
     ) -> Result<Created, ProvisionError> {
         if !(1..=MAX_TTL).contains(&ttl) {
             return Err(Invalid::Ttl(MAX_TTL).into());
@@ -114,7 +118,7 @@ impl<A: Admin, S: Secrets> Provisioner<A, S> {
         let filled = async {
             for room in &rooms {
                 self.admin.ensure_room(room).await?;
-                for member in std::iter::once(&jid).chain(org) {
+                for member in std::iter::once(&jid).chain(org.as_slice()) {
                     self.admin
                         .set_affiliation(room, member, Affiliation::Member)
                         .await?;
@@ -147,7 +151,7 @@ impl<A: Admin, S: Secrets> Provisioner<A, S> {
         &self,
         name: &str,
         groups: &[&str],
-        org: &[String],
+        org: &OrgMembers,
     ) -> Result<Bot, ProvisionError> {
         let user = bot_user(name)?;
         if groups.is_empty() {
@@ -163,7 +167,7 @@ impl<A: Admin, S: Secrets> Provisioner<A, S> {
             for room in &rooms {
                 self.admin.ensure_room(room).await?;
                 joined.push(room);
-                for member in std::iter::once(&jid).chain(org) {
+                for member in std::iter::once(&jid).chain(org.as_slice()) {
                     self.admin
                         .set_affiliation(room, member, Affiliation::Member)
                         .await?;
@@ -197,10 +201,10 @@ impl<A: Admin, S: Secrets> Provisioner<A, S> {
     pub async fn reconcile(
         &self,
         groups: &[&str],
-        members: &[String],
+        members: &OrgMembers,
     ) -> Result<(), ProvisionError> {
         for room in rooms_for(groups, &self.site.muc)? {
-            for member in members {
+            for member in members.as_slice() {
                 self.admin
                     .set_affiliation(&room, member, Affiliation::Member)
                     .await?;
@@ -299,8 +303,8 @@ mod tests {
             .collect()
     }
 
-    fn org() -> Vec<String> {
-        vec![format!("cs-ann@{DOM}"), format!("obs-bob@{DOM}")]
+    fn org() -> OrgMembers {
+        org_members(&[("c-suite", &["ann"]), ("observer", &["bob"])], DOM).expect("org")
     }
 
     #[test]
@@ -343,7 +347,13 @@ mod tests {
     async fn create_should_return_the_contract_and_add_the_account_first() {
         let p = prov();
         let r = p
-            .create("run42", &["alpha", "beta", "alpha"], 600, 1000, &[])
+            .create(
+                "run42",
+                &["alpha", "beta", "alpha"],
+                600,
+                1000,
+                &OrgMembers::none(),
+            )
             .await
             .expect("create");
         assert_eq!(r.jid, format!("sbx-run42-1600@{DOM}"));
@@ -357,8 +367,16 @@ mod tests {
     #[tokio::test]
     async fn create_should_use_a_new_password_each_time() {
         let a = Provisioner::new(FakeAdmin::default(), OsSecrets, Site::new(DOM).unwrap());
-        let one = a.create("a", &[], 60, 0, &[]).await.unwrap().password;
-        let two = a.create("a", &[], 60, 0, &[]).await.unwrap().password;
+        let one = a
+            .create("a", &[], 60, 0, &OrgMembers::none())
+            .await
+            .unwrap()
+            .password;
+        let two = a
+            .create("a", &[], 60, 0, &OrgMembers::none())
+            .await
+            .unwrap()
+            .password;
         assert_ne!(one, two);
         assert_eq!(one.expose().len(), 43);
     }
@@ -367,7 +385,7 @@ mod tests {
     async fn create_should_delete_the_account_when_a_room_fails() {
         let p = with(FakeAdmin::failing_room(&format!("beta@{MUC}")));
         let err = p
-            .create("x", &["alpha", "beta"], 60, 0, &[])
+            .create("x", &["alpha", "beta"], 60, 0, &OrgMembers::none())
             .await
             .expect_err("fails");
         assert_eq!(
@@ -385,7 +403,7 @@ mod tests {
         let admin = FakeAdmin::failing_room(&format!("beta@{MUC}"));
         admin.fail_deletes();
         let err = with(admin)
-            .create("x", &["alpha", "beta"], 60, 0, &[])
+            .create("x", &["alpha", "beta"], 60, 0, &OrgMembers::none())
             .await
             .expect_err("fails");
         assert!(matches!(err, ProvisionError::Incomplete { .. }), "{err:?}");
@@ -414,13 +432,15 @@ mod tests {
         for (id, groups, ttl) in cases {
             let p = prov();
             assert!(
-                p.create(id, groups, ttl, 0, &[]).await.is_err(),
+                p.create(id, groups, ttl, 0, &OrgMembers::none())
+                    .await
+                    .is_err(),
                 "{id:?} {groups:?} {ttl}"
             );
             assert_eq!(p.admin().calls(), [], "{id:?} {groups:?} {ttl}");
         }
         assert_eq!(
-            prov().create("a", &[], 0, 0, &[]).await,
+            prov().create("a", &[], 0, 0, &OrgMembers::none()).await,
             Err(ProvisionError::Invalid(Invalid::Ttl(crate::names::MAX_TTL)))
         );
     }
@@ -527,7 +547,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_bot_name_should_be_outside_the_server_name_patterns() {
-        let user = prov().add_bot("bridge", &["ops"], &[]).await.unwrap().jid;
+        let user = prov()
+            .add_bot("bridge", &["ops"], &OrgMembers::none())
+            .await
+            .unwrap()
+            .jid;
         let user = user.split('@').next().unwrap().to_owned();
         assert_eq!(crate::names::expiry_of(&user), None);
         assert!(!user.starts_with("sbx-") && !user.starts_with("obs-") && !user.starts_with("cs-"));
@@ -548,7 +572,7 @@ mod tests {
         for (name, groups) in cases {
             let p = prov();
             assert!(
-                p.add_bot(name, groups, &[]).await.is_err(),
+                p.add_bot(name, groups, &OrgMembers::none()).await.is_err(),
                 "{name:?} {groups:?}"
             );
             assert_eq!(p.admin().calls(), [], "{name:?} {groups:?}");
@@ -558,7 +582,7 @@ mod tests {
     #[tokio::test]
     async fn add_bot_should_remove_its_affiliations_and_the_account_when_a_room_fails() {
         let p = with(FakeAdmin::failing_room(&format!("eng@{MUC}")));
-        p.add_bot("bridge", &["ops", "eng"], &[])
+        p.add_bot("bridge", &["ops", "eng"], &OrgMembers::none())
             .await
             .expect_err("fails");
         let bot = format!("bot-bridge@{DOM}");
@@ -698,7 +722,7 @@ mod tests {
         let p = Provisioner::new(Refusing, Counting::default(), Site::new(DOM).unwrap());
         let password = format!("{:0>43}", 0);
         for err in [
-            p.create("a", &["alpha"], 60, 0, &[])
+            p.create("a", &["alpha"], 60, 0, &OrgMembers::none())
                 .await
                 .expect_err("fails"),
             p.add_human("observer", "bob").await.expect_err("fails"),

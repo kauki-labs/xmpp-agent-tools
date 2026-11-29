@@ -2,9 +2,7 @@
 
 use std::fmt;
 
-use serde::{Serialize, Serializer};
-
-/// A password. `Debug` and `Display` hide it; only [`Secret::expose`] and serialization show it.
+/// A password. `Debug` hides it; only [`Secret::expose`] shows it, so a caller that prints one has to say so.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secret(String);
 
@@ -21,12 +19,6 @@ impl Secret {
 impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Secret(***)")
-    }
-}
-
-impl Serialize for Secret {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
     }
 }
 

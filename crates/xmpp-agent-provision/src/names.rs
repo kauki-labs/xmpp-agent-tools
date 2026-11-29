@@ -77,11 +77,33 @@ pub fn org_jid(group: &str, name: &str, domain: &str) -> Result<String, Invalid>
     Ok(format!("{prefix}-{name}@{domain}"))
 }
 
-/// The JIDs of every org member, group by group.
-pub fn org_jids(org: &[(&str, &[&str])], domain: &str) -> Result<Vec<String>, Invalid> {
-    org.iter()
+/// The org members that every sandbox and bot room gets. Built only by [`org_members`], so no unchecked JID can become a member of
+/// every room.
+///
+/// ```compile_fail
+/// let _ = xmpp_agent_provision::OrgMembers(vec!["anyone@chat.example.org".to_owned()]);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OrgMembers(Vec<String>);
+
+impl OrgMembers {
+    /// No org members.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    pub fn as_slice(&self) -> &[String] {
+        &self.0
+    }
+}
+
+/// The validated JIDs of every org member, group by group.
+pub fn org_members(org: &[(&str, &[&str])], domain: &str) -> Result<OrgMembers, Invalid> {
+    let jids = org
+        .iter()
         .flat_map(|(group, names)| names.iter().map(move |name| org_jid(group, name, domain)))
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(OrgMembers(jids))
 }
 
 /// `bot-<name>`: a bot account name, outside every name pattern the server acts on.
@@ -190,26 +212,29 @@ mod tests {
     }
 
     #[test]
-    fn org_jids_should_prefix_by_group_and_validate() {
+    fn org_members_should_prefix_by_group_and_validate() {
+        let got =
+            org_members(&[("c-suite", &["ann"]), ("observer", &["bob", "cy"])], DOM).expect("org");
         assert_eq!(
-            org_jids(&[("c-suite", &["ann"]), ("observer", &["bob", "cy"])], DOM),
-            Ok(vec![
+            got.as_slice(),
+            [
                 format!("cs-ann@{DOM}"),
                 format!("obs-bob@{DOM}"),
                 format!("obs-cy@{DOM}")
-            ])
+            ]
         );
         for bad in ["", "A", "a-b", "a@b", &"x".repeat(33), "ann\n"] {
             assert_eq!(
-                org_jids(&[("observer", &[bad])], DOM),
+                org_members(&[("observer", &[bad])], DOM),
                 Err(Invalid::User),
                 "{bad:?}"
             );
         }
         assert_eq!(
-            org_jids(&[("admins", &["ann"])], DOM),
+            org_members(&[("admins", &["ann"])], DOM),
             Err(Invalid::OrgGroup)
         );
+        assert!(OrgMembers::none().as_slice().is_empty());
     }
 
     #[rstest]

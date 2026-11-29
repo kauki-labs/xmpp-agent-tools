@@ -14,5 +14,6 @@ pub mod secrets;
 
 pub use admin::{Admin, Affiliation};
 pub use error::{AdminError, Invalid, ProvisionError};
+pub use names::{OrgMembers, org_members};
 pub use ops::{Bot, Created, Human, Provisioner, RoomCreated, Site};
 pub use secrets::{OsSecrets, Secret, Secrets};
