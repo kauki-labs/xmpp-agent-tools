@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep};
 use xmpp_agent::chat::{Chat, ChatError};
-use xmpp_agent::config::{Secret, Settings};
+use xmpp_agent::config::{PermissionMode, Secret, Settings};
 use xmpp_agent::log::{Log, LogEvent};
 use xmpp_agent::session::{Session, SessionError};
 use xmpp_agent_xmpp::Event;
@@ -161,6 +161,11 @@ pub fn settings() -> Settings {
         agent_start_timeout: Duration::from_secs(60),
         log_path: None::<PathBuf>,
         live_snapshot: None::<PathBuf>,
+        mode: PermissionMode::Default,
+        control_room: None,
+        capabilities: Vec::new(),
+        directory_document: None,
+        rooms_config: None,
     }
 }
 
