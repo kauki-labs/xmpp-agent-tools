@@ -12,6 +12,7 @@ use xmpp_parsers::mam::{self, Fin};
 use xmpp_parsers::message::{Id, Lang, Message, MessageType};
 use xmpp_parsers::message_correct::Replace;
 use xmpp_parsers::muc::muc::History;
+use xmpp_parsers::muc::user::Status;
 use xmpp_parsers::muc::{Muc, MucUser};
 use xmpp_parsers::presence::{Presence, Type as PresenceType};
 use xmpp_parsers::reactions::{Reaction, Reactions};
@@ -142,8 +143,11 @@ pub fn leave(room: &str, nick: &str) -> Result<Presence, Error> {
 
 /// Whether a join presence reports that the join created the room (status 201, XEP-0045 7.2.2).
 pub fn room_created(p: &Presence) -> bool {
-    let _ = p;
-    false
+    p.payloads
+        .iter()
+        .filter(|el| el.is("x", xmpp_parsers::ns::MUC_USER))
+        .filter_map(|el| MucUser::try_from(el.clone()).ok())
+        .any(|u| u.status.contains(&Status::RoomHasBeenCreated))
 }
 
 pub fn initial_presence() -> Presence {
