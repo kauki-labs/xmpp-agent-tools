@@ -44,7 +44,7 @@ pub fn prepare(
             crate::TlsError::Key => "private_key is not a PEM private key",
             crate::TlsError::Mismatch => "certificate and private_key do not belong together",
         };
-        format!("{which}")
+        which.to_owned()
     })?;
     let tokens = read_secret(&settings.tokens).map_err(|e| unreadable("tokens", e))?;
     let verifier = parse_tokens(&tokens).map_err(|e| e.to_string())?;
