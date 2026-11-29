@@ -31,7 +31,9 @@ rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["signal"] }
+rustls.workspace = true
 toml.workspace = true
+ureq.workspace = true
 xmpp-agent-acp = { path = "../xmpp-agent-acp" }
 xmpp-agent-approvals = { path = "../xmpp-agent-approvals" }
 xmpp-agent-client = { path = "../xmpp-agent-client" }
@@ -40,7 +42,10 @@ xmpp-agent-directory = { path = "../xmpp-agent-directory" }
 xmpp-agent-xmpp = { path = "../xmpp-agent-xmpp" }
 
 [dev-dependencies]
+rcgen.workspace = true
+rustls-pki-types.workspace = true
+tokio-rustls.workspace = true
 rmcp = { workspace = true, features = ["client"] }
 rstest.workspace = true
 xmpp-agent = { path = ".", features = ["test-agent"] }
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["net", "rt-multi-thread"] }

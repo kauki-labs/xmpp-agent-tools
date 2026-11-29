@@ -217,3 +217,181 @@ async fn the_server_should_name_itself_and_offer_tools_only() {
     assert!(info.capabilities.resources.is_none());
     assert!(info.capabilities.prompts.is_none());
 }
+
+// ---- the live snapshot ----
+
+mod live {
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use xmpp_agent::directory_tools::from_files;
+    use xmpp_agent_directory::{LiveMember, LiveRoom, write_snapshot};
+
+    use super::*;
+
+    const DOC: &str = r#"{"version":1,"guide":"docs/guide.md","entries":[{"kind":"room","jid":"ops@rooms.example.org","about":"operations"},{"kind":"account","jid":"bot-a@chat.example.org"}]}"#;
+
+    fn now() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    fn dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("xat-live-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn live_with(online: bool) -> Live {
+        Live {
+            rooms: vec![LiveRoom {
+                jid: jid("ops@rooms.example.org"),
+                members: vec![LiveMember {
+                    nick: "hidden".to_owned(),
+                    real_jid: None,
+                    online: true,
+                }],
+            }],
+            roster: vec![LiveContact {
+                jid: jid("bot-a@chat.example.org"),
+                online,
+            }],
+        }
+    }
+
+    fn server_in(dir: &std::path::Path) -> (DirectoryServer, PathBuf) {
+        let document = dir.join("directory.json");
+        std::fs::write(&document, DOC).unwrap();
+        let snapshot = dir.join("live.json");
+        (from_files(&document, Some(&snapshot)).unwrap(), snapshot)
+    }
+
+    async fn text(client: &Client, name: &'static str, args: Value) -> String {
+        text_of(&client.call_tool(call(name, args)).await.expect("call"))
+    }
+
+    #[tokio::test]
+    async fn the_tools_should_merge_the_live_picture_over_the_document() {
+        let dir = dir("merge");
+        let (server, snapshot) = server_in(&dir);
+        write_snapshot(&snapshot, &live_with(true), now()).unwrap();
+        let client = connect(server).await;
+        let list = text(&client, "directory_list", json!({})).await;
+        assert_eq!(
+            list,
+            [
+                "room ops@rooms.example.org (joined) - operations",
+                "account bot-a@chat.example.org (online)",
+                "occupant ops@rooms.example.org/hidden (online)",
+            ]
+            .join("\n")
+        );
+        let who = text(
+            &client,
+            "directory_whois",
+            json!({"jid": "ops@rooms.example.org/hidden"}),
+        )
+        .await;
+        assert_eq!(who, "occupant ops@rooms.example.org/hidden (online)");
+    }
+
+    #[tokio::test]
+    async fn the_snapshot_should_be_read_again_on_every_call() {
+        let dir = dir("again");
+        let (server, snapshot) = server_in(&dir);
+        write_snapshot(&snapshot, &live_with(true), now()).unwrap();
+        let client = connect(server).await;
+        let who = json!({"jid": "bot-a@chat.example.org"});
+        assert!(
+            text(&client, "directory_whois", who.clone())
+                .await
+                .contains("(online)")
+        );
+        write_snapshot(&snapshot, &live_with(false), now()).unwrap();
+        assert!(
+            text(&client, "directory_whois", who)
+                .await
+                .contains("(offline)")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_snapshot_should_leave_the_document_alone_and_say_so() {
+        let dir = dir("missing");
+        let (server, _) = server_in(&dir);
+        let client = connect(server).await;
+        let list = text(&client, "directory_list", json!({})).await;
+        assert!(list.starts_with("room ops@rooms.example.org (not joined) - operations\naccount bot-a@chat.example.org (unknown)"), "{list}");
+        assert!(
+            list.contains("note: no live data: no snapshot file"),
+            "{list}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stale_snapshot_should_not_be_used_and_the_answer_says_so() {
+        let dir = dir("stale");
+        let (server, snapshot) = server_in(&dir);
+        write_snapshot(&snapshot, &live_with(true), now() - 600).unwrap();
+        let client = connect(server).await;
+        let list = text(&client, "directory_list", json!({})).await;
+        assert!(list.contains("(unknown)"), "{list}");
+        assert!(
+            list.contains("note: no live data: the snapshot is older"),
+            "{list}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_snapshot_others_can_read_should_not_be_used_and_the_answer_says_so() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = dir("mode");
+        let (server, snapshot) = server_in(&dir);
+        write_snapshot(&snapshot, &live_with(true), now()).unwrap();
+        std::fs::set_permissions(&snapshot, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let client = connect(server).await;
+        let who = text(
+            &client,
+            "directory_whois",
+            json!({"jid": "bot-a@chat.example.org"}),
+        )
+        .await;
+        assert!(who.contains("(unknown)"), "{who}");
+        assert!(who.contains("group or other"), "{who}");
+    }
+
+    #[tokio::test]
+    async fn the_guide_should_not_carry_the_note() {
+        let dir = dir("guide");
+        let (server, _) = server_in(&dir);
+        let client = connect(server).await;
+        let text = text(&client, "guide", json!({})).await;
+        assert!(!text.contains("note:"), "{text}");
+        assert!(text.ends_with("More guidance: docs/guide.md"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_server_with_no_snapshot_configured_should_never_add_a_note() {
+        let list = text_of(
+            &connect(server(None))
+                .await
+                .call_tool(call("directory_list", json!({})))
+                .await
+                .unwrap(),
+        );
+        assert!(!list.contains("note:"), "{list}");
+    }
+
+    #[test]
+    fn from_files_should_refuse_a_bad_document_even_with_a_snapshot() {
+        let dir = dir("bad");
+        let document = dir.join("directory.json");
+        std::fs::write(&document, r#"{"version":9}"#).unwrap();
+        let error = from_files(&document, Some(&dir.join("live.json"))).unwrap_err();
+        assert!(error.contains("version"), "{error}");
+    }
+}

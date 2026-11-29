@@ -13,20 +13,92 @@ use rmcp::model::{
 };
 use rmcp::service::{RequestContext, RoleServer};
 use serde_json::{Map, Value, json};
-use xmpp_agent_directory::{Directory, Live, guide, merge, parse_kind, render_list, render_whois};
+use xmpp_agent_directory::{
+    Directory, DocEntry, Live, guide, merge, parse_kind, render_list, render_whois,
+};
 
 /// The MCP handler.
 #[derive(Debug, Clone)]
 pub struct DirectoryServer {
-    directory: Arc<Directory>,
+    source: Arc<Source>,
     pointer: Option<String>,
 }
 
+/// Where the directory comes from on each call.
+#[derive(Debug)]
+enum Source {
+    /// A directory fixed at start.
+    Fixed(Directory),
+    /// The document entries merged with the live snapshot at `snapshot`.
+    Live {
+        entries: Vec<DocEntry>,
+        snapshot: std::path::PathBuf,
+    },
+}
+
+/// The directory for one call, and the note to add when live data was expected and not used.
+struct View {
+    directory: Directory,
+    note: Option<String>,
+}
+
+impl View {
+    /// The answer, with the note on a line of its own.
+    fn with_note(&self, text: String) -> String {
+        match &self.note {
+            Some(note) => format!("{text}\nnote: no live data: {note}"),
+            None => text,
+        }
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+impl Source {
+    fn view(&self) -> View {
+        match self {
+            Self::Fixed(directory) => View {
+                directory: directory.clone(),
+                note: None,
+            },
+            Self::Live { entries, snapshot } => {
+                match xmpp_agent_directory::read_snapshot(snapshot, now_secs()) {
+                    Ok(live) => View {
+                        directory: merge(&live, entries),
+                        note: None,
+                    },
+                    Err(error) => View {
+                        directory: merge(&Live::default(), entries),
+                        note: Some(error.to_string()),
+                    },
+                }
+            }
+        }
+    }
+}
+
 impl DirectoryServer {
+    /// Serve the document entries merged with the live snapshot at `snapshot`, read again on every call. A snapshot that is missing,
+    /// stale or refused leaves the document alone and says so in the answer.
+    pub fn live(
+        entries: Vec<DocEntry>,
+        pointer: Option<String>,
+        snapshot: std::path::PathBuf,
+    ) -> Self {
+        Self {
+            source: Arc::new(Source::Live { entries, snapshot }),
+            pointer,
+        }
+    }
+
     /// Serve this directory. `pointer` is the guide pointer from the document.
     pub fn new(directory: Directory, pointer: Option<String>) -> Self {
         Self {
-            directory: Arc::new(directory),
+            source: Arc::new(Source::Fixed(directory)),
             pointer,
         }
     }
@@ -112,15 +184,24 @@ impl ServerHandler for DirectoryServer {
         let args = &request.arguments;
         Ok(match request.name.as_ref() {
             "directory_list" => match text_arg(args, "kind") {
-                Ok(None) => answer(render_list(&self.directory, None)),
+                Ok(None) => {
+                    let view = self.source.view();
+                    answer(view.with_note(render_list(&view.directory, None)))
+                }
                 Ok(Some(text)) => match parse_kind(&text) {
-                    Some(kind) => answer(render_list(&self.directory, Some(kind))),
+                    Some(kind) => {
+                        let view = self.source.view();
+                        answer(view.with_note(render_list(&view.directory, Some(kind))))
+                    }
                     None => refusal("kind must be room, account or occupant"),
                 },
                 Err(()) => refusal("kind must be a string"),
             },
             "directory_whois" => match text_arg(args, "jid") {
-                Ok(Some(jid)) => answer(render_whois(&self.directory, &jid)),
+                Ok(Some(jid)) => {
+                    let view = self.source.view();
+                    answer(view.with_note(render_whois(&view.directory, &jid)))
+                }
                 Ok(None) => refusal("jid is required"),
                 Err(()) => refusal("jid must be a string"),
             },
@@ -130,11 +211,48 @@ impl ServerHandler for DirectoryServer {
     }
 }
 
-/// Build the server from a directory document on disk. Live discovery is not wired in yet, so every entry comes from the document.
-/// The error names the path and the problem and never repeats a value from the file.
+/// Build the server from a directory document on disk, with every entry from the document. The error names the path and the problem
+/// and never repeats a value from the file.
 pub fn from_document(path: &std::path::Path) -> Result<DirectoryServer, String> {
-    let document = xmpp_agent_directory::load_path(path)
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    let directory = merge(&Live::default(), &document.entries);
-    Ok(DirectoryServer::new(directory, document.guide))
+    from_files(path, None)
+}
+
+/// Build the server from a directory document and, when given, the live snapshot file that `xmpp-agent` writes. The document is
+/// loaded now and refused whole when bad; the snapshot is read again on every call.
+pub fn from_files(
+    document: &std::path::Path,
+    snapshot: Option<&std::path::Path>,
+) -> Result<DirectoryServer, String> {
+    let loaded = xmpp_agent_directory::load_path(document)
+        .map_err(|error| format!("{}: {error}", document.display()))?;
+    match snapshot {
+        Some(path) => Ok(DirectoryServer::live(
+            loaded.entries,
+            loaded.guide,
+            path.to_path_buf(),
+        )),
+        None => {
+            let directory = merge(&Live::default(), &loaded.entries);
+            Ok(DirectoryServer::new(directory, loaded.guide))
+        }
+    }
+}
+
+/// Build the server from a directory document that is a file path or an `https://` URL, and optionally the live snapshot file. A URL
+/// that is not `https://` is refused, never read as a path. The error names the problem and never repeats the URL or a value from
+/// the document.
+pub fn from_source(
+    source: &str,
+    snapshot: Option<&std::path::Path>,
+    options: &crate::directory_url::FetchOptions,
+) -> Result<DirectoryServer, String> {
+    if !crate::directory_url::is_url(source) {
+        return from_files(std::path::Path::new(source), snapshot);
+    }
+    let document =
+        crate::directory_url::fetch(source, options).map_err(|error| error.to_string())?;
+    Ok(match snapshot {
+        Some(path) => DirectoryServer::live(document.entries, document.guide, path.to_path_buf()),
+        None => DirectoryServer::new(merge(&Live::default(), &document.entries), document.guide),
+    })
 }

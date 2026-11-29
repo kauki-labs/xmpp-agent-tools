@@ -302,6 +302,7 @@ async fn a_reconnect_should_resume_silently() {
     rig.event(Event::Presence {
         from: ALICE.to_owned(),
         available: true,
+        real_jid: None,
     })
     .await;
     rig.event(Event::ChatState {

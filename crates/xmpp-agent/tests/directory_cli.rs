@@ -66,3 +66,31 @@ fn mcp_should_exit_2_when_no_document_is_given() {
     assert!(out.stdout.is_empty());
     assert!(String::from_utf8_lossy(&out.stderr).contains("--directory"));
 }
+
+#[test]
+fn mcp_should_exit_2_for_a_url_that_is_not_https_and_say_so() {
+    let out = run(&[
+        "mcp",
+        "--directory",
+        "http://localhost:1/d.json?token=tok-secret",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("https"), "{stderr}");
+    assert!(!stderr.contains("tok-secret"), "{stderr}");
+}
+
+#[test]
+fn mcp_should_exit_2_for_an_https_server_that_cannot_be_reached() {
+    let out = run(&[
+        "mcp",
+        "--directory",
+        "https://localhost:1/d.json?token=tok-secret",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.starts_with("error: "), "{stderr}");
+    assert!(!stderr.contains("tok-secret"), "{stderr}");
+}
