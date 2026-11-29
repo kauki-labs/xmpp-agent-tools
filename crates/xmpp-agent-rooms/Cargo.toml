@@ -25,6 +25,10 @@ ureq.workspace = true
 xmpp-agent-common = { path = "../xmpp-agent-common" }
 
 [dev-dependencies]
+hyper.workspace = true
+hyper-util.workspace = true
 rmcp = { workspace = true, features = ["client"] }
 rstest.workspace = true
 tiny_http.workspace = true
+tokio = { workspace = true, features = ["net", "rt-multi-thread"] }
+xmpp-agent-rights = { path = "../xmpp-agent-rights" }

@@ -3100,6 +3100,8 @@ name = "xmpp-agent-rooms"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "hyper",
+ "hyper-util",
  "rmcp",
  "rstest",
  "serde",
@@ -3109,6 +3111,7 @@ dependencies = [
  "toml",
  "ureq",
  "xmpp-agent-common",
+ "xmpp-agent-rights",
 ]
 
 [[package]]
