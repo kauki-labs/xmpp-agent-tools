@@ -3095,6 +3095,9 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-rustls",
+ "xmpp-agent-provision",
+ "xmpp-agent-xmpp",
+ "xmpp-parsers",
 ]
 
 [[package]]
