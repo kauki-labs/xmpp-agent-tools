@@ -66,6 +66,7 @@ fn decode_should_accept_an_age_of_the_limit_and_refuse_one_second_more_or_the_fu
         Err(SnapshotError::Stale)
     );
     assert!(decode(at(NOW + 5).as_bytes(), NOW).is_ok());
+    assert!(decode(at(NOW + 60).as_bytes(), NOW).is_ok());
     assert_eq!(
         decode(at(NOW + 61).as_bytes(), NOW),
         Err(SnapshotError::Stale)
@@ -241,4 +242,10 @@ fn read_snapshot_should_refuse_a_file_over_the_limit_without_reading_it_whole() 
         file.write_all(&vec![b' '; MAX_SNAPSHOT_BYTES]).unwrap();
     }
     assert_eq!(read_snapshot(&path, NOW), Err(SnapshotError::TooLarge));
+}
+
+#[test]
+fn the_limits_should_be_one_mebibyte_and_two_minutes() {
+    assert_eq!(MAX_SNAPSHOT_BYTES, 1_048_576);
+    assert_eq!(MAX_AGE_SECS, 120);
 }
