@@ -5,10 +5,15 @@
 //! seen, because Prosody rooms are hidden. An entry has no field for a credential or a token, and an account appears under a real JID
 //! only when the live source saw that JID.
 
+mod document;
 mod jid;
 mod merge;
 mod model;
 
+pub use document::{
+    Document, LoadError, MAX_ABOUT_CHARS, MAX_BYTES, MAX_ENTRIES, MAX_GUIDE_CHARS, VERSION, load,
+    load_path,
+};
 pub use jid::{Jid, JidError};
 pub use merge::merge;
 pub use model::{
