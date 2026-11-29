@@ -13,6 +13,7 @@
 //! Every call, allowed or refused, reaches the [`AuditLog`] with the caller JID when there is one. Neither a token nor a backend error
 //! text reaches a log or a response.
 
+pub mod app;
 mod audit;
 mod fakes;
 mod http;
