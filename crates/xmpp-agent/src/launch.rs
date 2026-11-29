@@ -104,6 +104,38 @@ mod tests {
     }
 
     #[test]
+    fn the_directory_server_should_get_the_live_snapshot_when_the_setting_is_set() {
+        let mut s = settings(vec![Capability::Directory]);
+        s.live_snapshot = Some(PathBuf::from("/run/xat/live.json"));
+        let servers = mcp_servers(&s, Path::new(EXE));
+        assert_eq!(
+            servers[0].args,
+            [
+                "mcp",
+                "--directory",
+                "/etc/xat/directory.json",
+                "--snapshot",
+                "/run/xat/live.json"
+            ]
+            .map(str::to_owned)
+            .to_vec()
+        );
+        assert!(servers[0].env.is_empty());
+    }
+
+    #[test]
+    fn the_snapshot_should_not_reach_the_rooms_server_nor_a_directory_without_a_document() {
+        let mut s = settings(vec![Capability::Rooms]);
+        s.live_snapshot = Some(PathBuf::from("/run/xat/live.json"));
+        let rooms = mcp_servers(&s, Path::new(EXE));
+        assert!(!rooms[0].args.iter().any(|a| a.contains("snapshot")));
+        let mut s = settings(vec![Capability::Directory]);
+        s.directory_document = None;
+        s.live_snapshot = Some(PathBuf::from("/run/xat/live.json"));
+        assert!(mcp_servers(&s, Path::new(EXE)).is_empty());
+    }
+
+    #[test]
     fn the_rooms_capability_should_start_the_rooms_server_with_its_config_file_and_the_capability()
     {
         let servers = mcp_servers(&settings(vec![Capability::Rooms]), Path::new(EXE));
