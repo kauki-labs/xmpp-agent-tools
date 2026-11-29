@@ -246,6 +246,13 @@ pub fn from_source(
     snapshot: Option<&std::path::Path>,
     options: &crate::directory_url::FetchOptions,
 ) -> Result<DirectoryServer, String> {
-    let _ = (source, snapshot, options);
-    Err("not implemented".to_owned())
+    if !crate::directory_url::is_url(source) {
+        return from_files(std::path::Path::new(source), snapshot);
+    }
+    let document =
+        crate::directory_url::fetch(source, options).map_err(|error| error.to_string())?;
+    Ok(match snapshot {
+        Some(path) => DirectoryServer::live(document.entries, document.guide, path.to_path_buf()),
+        None => DirectoryServer::new(merge(&Live::default(), &document.entries), document.guide),
+    })
 }
