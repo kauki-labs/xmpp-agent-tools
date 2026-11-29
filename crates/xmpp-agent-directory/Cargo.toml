@@ -1,0 +1,11 @@
+[package]
+name = "xmpp-agent-directory"
+version = "0.1.0"
+description = "The directory of rooms and accounts an agent can reach: a pure merge of live discovery and a document"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+rstest.workspace = true

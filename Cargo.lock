@@ -3060,6 +3060,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "xmpp-agent-directory"
+version = "0.1.0"
+dependencies = [
+ "rstest",
+]
+
+[[package]]
 name = "xmpp-agent-provision"
 version = "0.1.0"
 dependencies = [
