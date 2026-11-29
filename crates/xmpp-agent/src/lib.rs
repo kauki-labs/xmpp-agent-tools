@@ -10,6 +10,7 @@ pub mod directory_tools;
 pub mod directory_url;
 pub mod discovery;
 pub mod format;
+pub mod launch;
 pub mod log;
 pub mod session;
 pub mod split;
