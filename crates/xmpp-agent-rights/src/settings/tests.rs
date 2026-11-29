@@ -125,3 +125,12 @@ fn parse_tokens_should_refuse_a_bad_file_and_never_show_a_token() {
         assert!(!error.0.contains(TOKEN_A), "{error}");
     }
 }
+
+#[tokio::test]
+async fn parse_tokens_should_accept_a_token_of_exactly_16_characters_and_refuse_15() {
+    let sixteen = "0123456789abcdef";
+    let verifier =
+        parse_tokens(&format!("{sixteen} ops@chat.example.org\n")).expect("16 is enough");
+    assert!(verifier.verify(sixteen).await.is_some());
+    assert!(parse_tokens("0123456789abcde ops@chat.example.org\n").is_err());
+}
