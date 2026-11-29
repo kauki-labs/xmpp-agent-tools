@@ -33,12 +33,26 @@ pub fn mcp_servers(settings: &Settings, exe: &Path) -> Vec<McpServer> {
                     .map(|document| McpServer {
                         name: "directory".to_owned(),
                         command: path(exe),
-                        args: vec!["mcp".to_owned(), "--directory".to_owned(), path(document)],
+                        args: directory_args(document, settings.live_snapshot.as_deref()),
                         env: Vec::new(),
                     })
             }
         })
         .collect()
+}
+
+/// `mcp --directory <document> [--snapshot <live snapshot>]`: the live snapshot `xmpp-agent` writes is the file the tools read.
+fn directory_args(document: &Path, snapshot: Option<&Path>) -> Vec<String> {
+    let mut args = vec![
+        "mcp".to_owned(),
+        "--directory".to_owned(),
+        document.to_string_lossy().into_owned(),
+    ];
+    if let Some(snapshot) = snapshot {
+        args.push("--snapshot".to_owned());
+        args.push(snapshot.to_string_lossy().into_owned());
+    }
+    args
 }
 
 #[cfg(test)]
@@ -68,6 +82,7 @@ mod tests {
             capabilities,
             directory_document: Some(PathBuf::from("/etc/xat/directory.json")),
             rooms_config: Some(PathBuf::from("/etc/xat/rooms.toml")),
+            live_snapshot: None,
         }
     }
 
@@ -92,6 +107,38 @@ mod tests {
                 env: Vec::new(),
             }]
         );
+    }
+
+    #[test]
+    fn the_directory_server_should_get_the_live_snapshot_when_the_setting_is_set() {
+        let mut s = settings(vec![Capability::Directory]);
+        s.live_snapshot = Some(PathBuf::from("/run/xat/live.json"));
+        let servers = mcp_servers(&s, Path::new(EXE));
+        assert_eq!(
+            servers[0].args,
+            [
+                "mcp",
+                "--directory",
+                "/etc/xat/directory.json",
+                "--snapshot",
+                "/run/xat/live.json"
+            ]
+            .map(str::to_owned)
+            .to_vec()
+        );
+        assert!(servers[0].env.is_empty());
+    }
+
+    #[test]
+    fn the_snapshot_should_not_reach_the_rooms_server_nor_a_directory_without_a_document() {
+        let mut s = settings(vec![Capability::Rooms]);
+        s.live_snapshot = Some(PathBuf::from("/run/xat/live.json"));
+        let rooms = mcp_servers(&s, Path::new(EXE));
+        assert!(!rooms[0].args.iter().any(|a| a.contains("snapshot")));
+        let mut s = settings(vec![Capability::Directory]);
+        s.directory_document = None;
+        s.live_snapshot = Some(PathBuf::from("/run/xat/live.json"));
+        assert!(mcp_servers(&s, Path::new(EXE)).is_empty());
     }
 
     #[test]

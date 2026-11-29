@@ -8,8 +8,10 @@ use rmcp::ServiceExt;
 use tokio::sync::mpsc;
 use xmpp_agent::chat::Chat;
 use xmpp_agent::config::{Env, Settings};
+use xmpp_agent::discovery::Discovery;
 use xmpp_agent::log::{FileLog, Log, LogEvent, NoLog};
 use xmpp_agent::session::Session;
+use xmpp_agent_directory::{Live, write_snapshot};
 use xmpp_agent_xmpp::{Config as XmppConfig, Event, XmppClient};
 
 /// Connect a human on XMPP to a coding agent over ACP (DM mode).
@@ -30,9 +32,13 @@ struct Args {
 enum Command {
     /// Serve the read-only directory tools (directory_list, directory_whois, guide) as an MCP server on stdio.
     Mcp {
-        /// The directory document, a JSON file.
+        /// The directory document: a JSON file, or an `https://` URL fetched once at start (certificate checked, no redirect, size and
+        /// time limited). The URL is never printed.
         #[arg(long)]
-        directory: PathBuf,
+        directory: String,
+        /// The live snapshot file that `xmpp-agent` writes when `live_snapshot` is set; read again on every call.
+        #[arg(long)]
+        snapshot: Option<PathBuf>,
     },
 }
 
@@ -50,6 +56,7 @@ fn read_env() -> Env {
         cwd: var("XAT_CWD"),
         approval_timeout_secs: var("XAT_APPROVAL_TIMEOUT_SECS"),
         log_path: var("XAT_LOG_PATH"),
+        live_snapshot: var("XAT_LIVE_SNAPSHOT"),
         mode: var("XAT_MODE"),
         control_room: var("XAT_CONTROL_ROOM"),
         capabilities: var("XAT_CAPABILITIES"),
@@ -106,6 +113,44 @@ async fn serve<C: Chat, L: Log>(
     outcome
 }
 
+/// How often the snapshot is written when nothing changes: well inside the age the reader accepts.
+const SNAPSHOT_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Put live discovery between the client and the session: it reads the roster, watches the presence events and writes the snapshot
+/// file, and passes every event on. A roster that cannot be read leaves the picture without contacts; a write that fails is
+/// reported once on stderr.
+async fn start_discovery(
+    client: &XmppClient,
+    events: mpsc::Receiver<Event>,
+    path: PathBuf,
+) -> mpsc::Receiver<Event> {
+    let mut discovery = Discovery::new();
+    match client.roster().await {
+        Ok(jids) => discovery.set_roster(&jids),
+        Err(error) => eprintln!("warning: live discovery has no roster: {error}"),
+    }
+    let (tx, rx) = mpsc::channel(64);
+    let mut reported = false;
+    tokio::spawn(xmpp_agent::discovery::forward(
+        events,
+        tx,
+        discovery,
+        SNAPSHOT_HEARTBEAT,
+        move |live: &Live| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            if let Err(error) = write_snapshot(&path, live, now)
+                && !reported
+            {
+                reported = true;
+                eprintln!("warning: cannot write the live snapshot: {}", error.kind());
+            }
+        },
+    ));
+    rx
+}
+
 async fn run(settings: Settings) -> Result<(), String> {
     let server = settings.server.clone();
     let config = XmppConfig {
@@ -116,6 +161,10 @@ async fn run(settings: Settings) -> Result<(), String> {
     let (client, events) = XmppClient::connect(config)
         .await
         .map_err(|e| e.to_string())?;
+    let events = match settings.live_snapshot.clone() {
+        Some(path) => start_discovery(&client, events, path).await,
+        None => events,
+    };
     let outcome = match settings.log_path.clone() {
         Some(path) => serve(settings, client.clone(), FileLog::new(&path), events).await,
         None => serve(settings, client.clone(), NoLog, events).await,
@@ -125,8 +174,12 @@ async fn run(settings: Settings) -> Result<(), String> {
 }
 
 /// Serve the directory tools on stdio until the client closes it. Stdout carries the protocol only.
-fn serve_mcp(directory: &Path) -> ExitCode {
-    let server = match xmpp_agent::directory_tools::from_document(directory) {
+fn serve_mcp(directory: &str, snapshot: Option<&Path>) -> ExitCode {
+    let server = match xmpp_agent::directory_tools::from_source(
+        directory,
+        snapshot,
+        &xmpp_agent::directory_url::FetchOptions::default(),
+    ) {
         Ok(server) => server,
         Err(error) => {
             eprintln!("error: {error}");
@@ -158,8 +211,12 @@ fn serve_mcp(directory: &Path) -> ExitCode {
 
 fn main() -> ExitCode {
     let args = Args::parse();
-    if let Some(Command::Mcp { directory }) = &args.command {
-        return serve_mcp(directory);
+    if let Some(Command::Mcp {
+        directory,
+        snapshot,
+    }) = &args.command
+    {
+        return serve_mcp(directory, snapshot.as_deref());
     }
     let settings = match load_settings(&args) {
         Ok(settings) => settings,

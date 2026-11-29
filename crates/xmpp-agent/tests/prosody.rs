@@ -409,6 +409,10 @@ async fn xmpp_agent_against_a_real_prosody() {
     let (alice, mut alice_rx) = connect(server.c2s, "alice").await;
     let (bob, mut bob_rx) = connect(server.c2s, "bob").await;
     wait_until_ready(&alice, &mut alice_rx, "start").await;
+    assert_eq!(
+        alice.roster().await.expect("the roster of a new account"),
+        Vec::<String>::new()
+    );
     pass("the binary starts, logs in over direct TLS and answers /status");
 
     // A prompt gets an answer as a direct message, and one redacted line for the tool call.

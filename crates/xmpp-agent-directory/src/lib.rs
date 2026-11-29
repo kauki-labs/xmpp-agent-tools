@@ -10,6 +10,7 @@ mod jid;
 mod merge;
 mod model;
 mod render;
+mod snapshot;
 
 pub use document::{
     Document, LoadError, MAX_ABOUT_CHARS, MAX_BYTES, MAX_ENTRIES, MAX_GUIDE_CHARS, VERSION, load,
@@ -21,3 +22,7 @@ pub use model::{
     Directory, DocEntry, Entry, Kind, Live, LiveContact, LiveMember, LiveRoom, Presence, Source,
 };
 pub use render::{guide, parse_kind, render_list, render_whois};
+pub use snapshot::{
+    MAX_AGE_SECS, MAX_SNAPSHOT_BYTES, SNAPSHOT_VERSION, SnapshotError, decode, encode,
+    read_snapshot, write_snapshot,
+};

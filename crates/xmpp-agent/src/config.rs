@@ -99,6 +99,8 @@ pub struct Env {
     pub approval_timeout_secs: Option<String>,
     /// `XAT_LOG_PATH`.
     pub log_path: Option<String>,
+    /// `XAT_LIVE_SNAPSHOT`.
+    pub live_snapshot: Option<String>,
     /// `XAT_MODE`.
     pub mode: Option<String>,
     /// `XAT_CONTROL_ROOM`.
@@ -169,6 +171,8 @@ pub struct Settings {
     pub agent_start_timeout: Duration,
     /// Where the operational JSONL log goes; `None` writes none.
     pub log_path: Option<PathBuf>,
+    /// Where the live discovery snapshot for the directory tools is written; `None` writes none.
+    pub live_snapshot: Option<PathBuf>,
     /// The permission mode a session starts in.
     pub mode: PermissionMode,
     /// The bare JID of the control room, an `org_` room. Carried and validated; nothing reads it yet.
@@ -198,6 +202,7 @@ struct FileSettings {
     approval_timeout_secs: Option<u64>,
     agent_start_timeout_secs: Option<u64>,
     log_path: Option<String>,
+    live_snapshot: Option<String>,
     mode: Option<String>,
     control_room: Option<String>,
     capabilities: Option<Vec<String>>,
@@ -485,6 +490,9 @@ impl Settings {
             agent_start_timeout: Duration::from_secs(start_timeout_secs),
             log_path: set(&env.log_path)
                 .or_else(|| raw.log_path.clone())
+                .map(PathBuf::from),
+            live_snapshot: set(&env.live_snapshot)
+                .or_else(|| raw.live_snapshot.clone())
                 .map(PathBuf::from),
             mode,
             control_room,
@@ -1013,6 +1021,25 @@ log_path = "/var/log/xat.jsonl"
                 .env
                 .contains(&("CLAUDE_CODE_ENTRYPOINT".to_owned(), "sandy".to_owned()))
         );
+    }
+
+    #[test]
+    fn live_snapshot_should_come_from_the_file_and_the_environment_wins() {
+        let file = format!("{MINIMAL}\nlive_snapshot = \"/run/xat/live.json\"\n");
+        let s = load(&file, &Env::default()).expect("loads");
+        assert_eq!(s.live_snapshot, Some(PathBuf::from("/run/xat/live.json")));
+        let env = Env {
+            live_snapshot: Some("/tmp/env-live.json".to_owned()),
+            ..Env::default()
+        };
+        let s = load(&file, &env).expect("loads");
+        assert_eq!(s.live_snapshot, Some(PathBuf::from("/tmp/env-live.json")));
+    }
+
+    #[test]
+    fn live_snapshot_should_be_none_when_unset() {
+        let s = load(MINIMAL, &Env::default()).expect("loads");
+        assert_eq!(s.live_snapshot, None);
     }
 
     // ---- the launch config: mode, control room, capabilities, directory, rooms ----

@@ -16,7 +16,15 @@ let
   craneLib = (inputs.crane.mkLib pkgs).overrideToolchain rustToolchain;
 
   commonArgs = {
-    src = craneLib.cleanCargoSource ./..;
+    # The Cargo sources, plus the Python oracle of the provisioner's parity test: `cleanCargoSource` drops it, and the test that pins
+    # it by hash needs it in the sandbox. (The parity run itself needs Prosody and Python with slixmpp, so it is not a flake check.)
+    src = pkgs.lib.fileset.toSource {
+      root = ./..;
+      fileset = pkgs.lib.fileset.unions [
+        (craneLib.fileset.commonCargoSources ./..)
+        ./../crates/xmpp-agent-provision/tests/oracle
+      ];
+    };
     pname = "xmpp-agent-tools";
     version = "0.1.0";
     strictDeps = true;
