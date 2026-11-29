@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep};
 use xmpp_agent::chat::{Chat, ChatError};
-use xmpp_agent::config::{PermissionMode, Secret, Settings};
+use xmpp_agent::config::{ChatMode, PermissionMode, Secret, Settings};
 use xmpp_agent::log::{Log, LogEvent};
 use xmpp_agent::session::{Session, SessionError};
 use xmpp_agent_xmpp::Event;
@@ -166,6 +166,11 @@ pub fn settings() -> Settings {
         capabilities: Vec::new(),
         directory_document: None,
         rooms_config: None,
+        chat: ChatMode::Dm,
+        join_rooms: Vec::new(),
+        room_nick: String::new(),
+        room_rate_limit: 6,
+        agent_turn_cap: 2,
     }
 }
 

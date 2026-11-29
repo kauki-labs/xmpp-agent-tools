@@ -69,7 +69,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::config::{Capability, PermissionMode, Secret};
+    use crate::config::{Capability, ChatMode, PermissionMode, Secret};
 
     fn settings(capabilities: Vec<Capability>) -> Settings {
         Settings {
@@ -90,6 +90,11 @@ mod tests {
             capabilities,
             directory_document: Some(PathBuf::from("/etc/xat/directory.json")),
             rooms_config: Some(PathBuf::from("/etc/xat/rooms.toml")),
+            chat: ChatMode::Dm,
+            join_rooms: Vec::new(),
+            room_nick: String::new(),
+            room_rate_limit: 6,
+            agent_turn_cap: 2,
             live_snapshot: None,
         }
     }
