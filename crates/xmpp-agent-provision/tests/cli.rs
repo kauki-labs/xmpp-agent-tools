@@ -89,9 +89,13 @@ fn bad_input_should_fail_before_any_connection_and_never_print_the_password() {
         (
             &["room-assign", "plans", "cs-ann@chat.example.org"],
             2,
-            "agent",
+            "bot-<name>",
         ),
-        (&["delete", "--jid", "cs-ann@chat.example.org"], 1, "agent"),
+        (
+            &["delete", "--jid", "cs-ann@chat.example.org"],
+            1,
+            "bot-<name>",
+        ),
         (
             &["create", "--id", "A!", "--group", "plans"],
             1,

@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::admin::{Admin, Affiliation};
 use crate::error::{Invalid, ProvisionError};
@@ -17,20 +17,31 @@ use crate::secrets::{Secret, Secrets};
 
 /// Per-run XMPP accounts and rooms on Prosody.
 #[derive(Debug, Parser, PartialEq, Eq)]
-#[command(name = "xmpp-agent-provision", version)]
+#[command(
+    name = "xmpp-agent-provision",
+    version,
+    after_help = "Environment:\n  XMPP_DOMAIN                the domain (same as --domain); required, there is no default\n  XMPP_ORG_GROUPS_FILE       the org groups file (same as --org-groups); required by create, add-bot and reconcile, there is no default\n  XMPP_ADMIN_PASSWORD        the password of provisioner@<domain>\n  XMPP_ADMIN_PASSWORD_FILE   a file with that password instead; only its owner may read it; set one of the two\n\nThe password is never taken from the command line and never printed."
+)]
 pub struct Cli {
     /// The XMPP domain. The admin account is `provisioner@<domain>`.
-    #[arg(long, env = "XMPP_DOMAIN")]
+    #[arg(long, env = "XMPP_DOMAIN", value_name = "DOMAIN (or env XMPP_DOMAIN)")]
     pub domain: String,
     /// Port of the direct-TLS endpoint on the domain's host.
     #[arg(long, default_value_t = 5223)]
     pub port: u16,
-    /// JSON file `{"c-suite": [names], "observer": [names]}`: the org members of every sandbox and bot room. Default: `org-groups.json`
-    /// next to the executable. Read only by `create`, `add-bot` and `reconcile`.
+    /// JSON file `{"c-suite": [names], "observer": [names]}`: the org members of every sandbox and bot room. Required by `create`,
+    /// `add-bot` and `reconcile`, which are the only commands that read it. There is no default.
     #[arg(long, env = "XMPP_ORG_GROUPS_FILE")]
     pub org_groups: Option<PathBuf>,
     #[command(subcommand)]
     pub command: Command,
+}
+
+/// The affiliations `room-assign` can set: never admin or owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum AffiliationArg {
+    Member,
+    None,
 }
 
 /// A subcommand.
@@ -81,8 +92,8 @@ pub enum Command {
     RoomAssign {
         name: String,
         jid: String,
-        #[arg(long, default_value = "member", value_parser = ["member", "none"])]
-        affiliation: String,
+        #[arg(long, value_enum, default_value_t = AffiliationArg::Member)]
+        affiliation: AffiliationArg,
         #[arg(long)]
         allow_org_prefix: bool,
     },
@@ -162,9 +173,9 @@ pub async fn run<A: Admin, S: Secrets>(
             affiliation,
             allow_org_prefix,
         } => {
-            let affiliation = match affiliation.as_str() {
-                "none" => Affiliation::None,
-                _ => Affiliation::Member,
+            let affiliation = match affiliation {
+                AffiliationArg::Member => Affiliation::Member,
+                AffiliationArg::None => Affiliation::None,
             };
             prov.room_assign(name, jid, affiliation, *allow_org_prefix)
                 .await?;
@@ -213,12 +224,26 @@ pub fn exit_code(command: &Command, error: &ProvisionError) -> u8 {
 }
 
 /// The seconds since 1970 of `now`. A clock before 1970 is an error: a sandbox created at 0 would expire at once.
-pub fn epoch_seconds(_now: std::time::SystemTime) -> Result<u64, String> {
-    Ok(0)
+pub fn epoch_seconds(now: std::time::SystemTime) -> Result<u64, String> {
+    now.duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .map_err(|_| {
+            "the system clock is before 1970; refusing to set an expiry from it".to_string()
+        })
 }
 
 /// The text of a secret file. A file that group or other can read is refused, as `ssh` refuses such a key.
 pub fn read_secret_file(path: &Path) -> std::io::Result<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(path)?.permissions().mode() & 0o077 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "readable by group or other",
+            ));
+        }
+    }
     std::fs::read_to_string(path)
 }
 
@@ -265,10 +290,13 @@ pub fn admin_password(
         (Some(text), None) => secret(text, PASSWORD),
         (None, Some(path)) => {
             let text = read(Path::new(&path)).map_err(|e| {
-                format!(
-                    "cannot read the file named by {PASSWORD_FILE} ({})",
-                    e.kind()
-                )
+                let why = if e.kind() == std::io::ErrorKind::PermissionDenied {
+                    "permission denied: the file must be readable by its owner only, not by group or other"
+                        .to_string()
+                } else {
+                    e.kind().to_string()
+                };
+                format!("cannot read the file named by {PASSWORD_FILE} ({why})")
             })?;
             let text = text.strip_suffix('\n').unwrap_or(&text);
             let text = text.strip_suffix('\r').unwrap_or(text);
@@ -358,7 +386,7 @@ mod tests {
             Command::RoomAssign {
                 name: "plans".into(),
                 jid: "bot-a@chat.example.org".into(),
-                affiliation: "member".into(),
+                affiliation: AffiliationArg::Member,
                 allow_org_prefix: false
             }
         );
