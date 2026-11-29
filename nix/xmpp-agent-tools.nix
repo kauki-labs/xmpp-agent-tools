@@ -87,6 +87,17 @@ in
   # The workspace build. It holds the libraries only; the binaries land here when they exist.
   package = craneLib.buildPackage withDeps;
 
+  # The rights service alone. Its tests run in `checks.test`, so the build skips them.
+  rightsPackage = craneLib.buildPackage (
+    withDeps
+    // {
+      pname = "xmpp-agent-rights";
+      cargoExtraArgs = "--locked -p xmpp-agent-rights --bin xmpp-agent-rights";
+      doCheck = false;
+      meta.mainProgram = "xmpp-agent-rights";
+    }
+  );
+
   devShellPackages = [
     pkgs.cargo-mutants
     pkgs.actionlint
