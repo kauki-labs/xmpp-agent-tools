@@ -13,7 +13,7 @@ use rmcp::model::{
 };
 use rmcp::service::{RequestContext, RoleServer};
 use serde_json::{Map, Value, json};
-use xmpp_agent_directory::Directory;
+use xmpp_agent_directory::{Directory, guide, parse_kind, render_list, render_whois};
 
 /// The MCP handler.
 #[derive(Debug, Clone)]
@@ -32,9 +32,62 @@ impl DirectoryServer {
     }
 }
 
+fn schema(properties: &[(&str, &str)], required: &[&str]) -> Arc<Map<String, Value>> {
+    let props: Map<String, Value> = properties
+        .iter()
+        .map(|(name, text)| {
+            (
+                (*name).to_owned(),
+                json!({"type": "string", "description": text}),
+            )
+        })
+        .collect();
+    let Value::Object(map) = json!({"type": "object", "properties": props, "required": required})
+    else {
+        unreachable!("a json! object literal")
+    };
+    Arc::new(map)
+}
+
 /// The tool definitions.
 pub fn tool_list() -> Vec<Tool> {
-    Vec::new()
+    vec![
+        Tool::new(
+            "directory_list",
+            "List the rooms and accounts you can reach. Give kind to see one kind only.",
+            schema(
+                &[("kind", "room, account or occupant. Leave out for all.")],
+                &[],
+            ),
+        ),
+        Tool::new(
+            "directory_whois",
+            "Show what is known about one JID, for example a room or an account.",
+            schema(&[("jid", "The JID to look up")], &["jid"]),
+        ),
+        Tool::new(
+            "guide",
+            "Explain how to find who and what you can reach in chat.",
+            schema(&[], &[]),
+        ),
+    ]
+}
+
+fn refusal(text: &str) -> CallToolResponse {
+    CallToolResult::error(vec![ContentBlock::text(text)]).into()
+}
+
+fn answer(text: String) -> CallToolResponse {
+    CallToolResult::success(vec![ContentBlock::text(text)]).into()
+}
+
+/// A string argument. `Ok(None)` when the argument is absent; `Err` when it is there and not a string.
+fn text_arg(arguments: &Option<Map<String, Value>>, key: &str) -> Result<Option<String>, ()> {
+    match arguments.as_ref().and_then(|map| map.get(key)) {
+        None => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(()),
+    }
 }
 
 impl ServerHandler for DirectoryServer {
@@ -53,15 +106,26 @@ impl ServerHandler for DirectoryServer {
 
     async fn call_tool(
         &self,
-        _request: CallToolRequestParams,
+        request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let _ = (
-            &self.directory,
-            &self.pointer,
-            json!({}),
-            Map::<String, Value>::new(),
-        );
-        Ok(CallToolResult::error(vec![ContentBlock::text("not implemented")]).into())
+        let args = &request.arguments;
+        Ok(match request.name.as_ref() {
+            "directory_list" => match text_arg(args, "kind") {
+                Ok(None) => answer(render_list(&self.directory, None)),
+                Ok(Some(text)) => match parse_kind(&text) {
+                    Some(kind) => answer(render_list(&self.directory, Some(kind))),
+                    None => refusal("kind must be room, account or occupant"),
+                },
+                Err(()) => refusal("kind must be a string"),
+            },
+            "directory_whois" => match text_arg(args, "jid") {
+                Ok(Some(jid)) => answer(render_whois(&self.directory, &jid)),
+                Ok(None) => refusal("jid is required"),
+                Err(()) => refusal("jid must be a string"),
+            },
+            "guide" => answer(guide(self.pointer.as_deref())),
+            _ => return Err(McpError::invalid_params("unknown tool", None)),
+        })
     }
 }
