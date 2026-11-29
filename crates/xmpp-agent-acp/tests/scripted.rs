@@ -446,7 +446,22 @@ fn servers() -> Vec<McpServer> {
     }]
 }
 
-const SERVERS_JSON: &str = r#"[{"args":["mcp","--directory","/etc/d.json"],"command":"/opt/xat/bin/xmpp-agent","env":[],"name":"directory"}]"#;
+/// What the agent must have received, compared as JSON values: the order of the keys in the text is not part of the contract.
+fn assert_servers(event: AgentEvent) {
+    let AgentEvent::Text(text) = event else {
+        panic!("not a text chunk: {event:?}");
+    };
+    let got: serde_json::Value = serde_json::from_str(&text).expect("the agent reported JSON");
+    assert_eq!(
+        got,
+        serde_json::json!([{
+            "name": "directory",
+            "command": "/opt/xat/bin/xmpp-agent",
+            "args": ["mcp", "--directory", "/etc/d.json"],
+            "env": [],
+        }])
+    );
+}
 
 #[tokio::test]
 async fn spawn_should_give_the_agent_the_mcp_servers_of_the_config() {
@@ -455,7 +470,7 @@ async fn spawn_should_give_the_agent_the_mcp_servers_of_the_config() {
     let (s, mut rx) = AcpSession::spawn(c).await.unwrap();
     let _ = ev(&mut rx).await; // the commands
     s.prompt("mcpservers").await.unwrap();
-    assert_eq!(ev(&mut rx).await, AgentEvent::Text(SERVERS_JSON.into()));
+    assert_servers(ev(&mut rx).await);
     s.shutdown().await;
 }
 
@@ -473,8 +488,7 @@ async fn load_should_give_the_agent_the_mcp_servers_of_the_config() {
     let mut c = cfg();
     c.mcp_servers = servers();
     let (s, mut rx) = AcpSession::load(c, "fake-1").await.unwrap();
-    let _ = ev(&mut rx).await;
     s.prompt("mcpservers").await.unwrap();
-    assert_eq!(ev(&mut rx).await, AgentEvent::Text(SERVERS_JSON.into()));
+    assert_servers(ev(&mut rx).await);
     s.shutdown().await;
 }

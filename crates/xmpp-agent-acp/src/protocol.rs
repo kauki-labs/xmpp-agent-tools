@@ -240,8 +240,22 @@ pub struct McpServer {
 }
 
 /// The `mcpServers` array of `session/new` and `session/load`.
-fn mcp_servers_json(_servers: &[McpServer]) -> Value {
-    json!([])
+fn mcp_servers_json(servers: &[McpServer]) -> Value {
+    servers
+        .iter()
+        .map(|server| {
+            json!({
+                "name": server.name,
+                "command": server.command,
+                "args": server.args,
+                "env": server
+                    .env
+                    .iter()
+                    .map(|(name, value)| json!({"name": name, "value": value}))
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .collect()
 }
 
 pub fn new_session_request(id: u64, cwd: &Path, servers: &[McpServer]) -> Value {

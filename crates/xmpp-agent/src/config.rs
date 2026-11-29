@@ -508,7 +508,7 @@ impl Settings {
             args,
             env: vec![("CLAUDE_CODE_ENTRYPOINT".to_owned(), self.entrypoint.clone())],
             cwd: self.cwd.clone(),
-            mcp_servers: Vec::new(),
+            mcp_servers: crate::launch::mcp_servers(self, exe),
         }
     }
 }
