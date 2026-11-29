@@ -112,7 +112,8 @@ impl<C: Chat, L: Log> Session<C, L> {
 
     /// A loop for these settings. Nothing runs until [`Session::start`].
     pub fn new(settings: Settings, chat: C, log: L) -> Self {
-        let spawn = settings.spawn_config();
+        let exe = std::env::current_exe().unwrap_or_else(|_| "xmpp-agent".into());
+        let spawn = settings.spawn_config(&exe);
         let started = Instant::now();
         let mut counter = 0u64;
         let broker = Broker::new(

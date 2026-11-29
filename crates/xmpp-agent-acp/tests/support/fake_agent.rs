@@ -13,6 +13,7 @@
 //! - `longline`: a text chunk of 9 MiB (one stdout line, valid JSON), then the text chunk `after`
 //! - `bigline`: a text chunk of 7 MiB (under the adapter's limit), then the text chunk `after`
 //! - `noisy`: 30 stderr lines `e01` to `e30`, then exit with status 3
+//! - `mcpservers`: the `mcpServers` of the last `session/new` or `session/load`, as JSON, in the text chunk
 //! - `grandchild`: a `sh` child that appends a line to the file in `XAT_BEAT` every 100 ms for 10 s (a wrapper's grandchild)
 //!
 //! A `session/cancel` while a permission is pending only ends the turn once the cancelled outcome arrives (ACP requires it).
@@ -30,6 +31,7 @@ use serde_json::{Value, json};
 
 /// Requests that arrived while a turn waited for something else; the main loop serves them next.
 static QUEUED: Mutex<VecDeque<Value>> = Mutex::new(VecDeque::new());
+static MCP_SERVERS: Mutex<String> = Mutex::new(String::new());
 
 fn send(v: Value) {
     let mut out = std::io::stdout().lock();
@@ -91,6 +93,7 @@ fn turn(id: &Value, prompt: &str, rx: &Receiver<Value>) {
                 json!({"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"ok"}}]}),
             );
         }
+        "mcpservers" => text(&MCP_SERVERS.lock().unwrap()),
         "ask" => {
             send(
                 json!({"jsonrpc":"2.0","id":100,"method":"session/request_permission","params":{
@@ -288,12 +291,14 @@ fn main() {
                 json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true}}),
             ),
             Some("session/new") => {
+                *MCP_SERVERS.lock().unwrap() = m["params"]["mcpServers"].to_string();
                 reply(&id, json!({"sessionId":"fake-1"}));
                 update(
                     json!({"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"d"},{"name":"init","description":"i"}]}),
                 );
             }
             Some("session/load") => {
+                *MCP_SERVERS.lock().unwrap() = m["params"]["mcpServers"].to_string();
                 if m["params"]["sessionId"] == "fake-1" {
                     text("old1");
                     text("old2");
