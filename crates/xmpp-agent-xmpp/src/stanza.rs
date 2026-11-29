@@ -12,6 +12,7 @@ use xmpp_parsers::mam::{self, Fin};
 use xmpp_parsers::message::{Id, Lang, Message, MessageType};
 use xmpp_parsers::message_correct::Replace;
 use xmpp_parsers::muc::muc::History;
+use xmpp_parsers::muc::user::Status;
 use xmpp_parsers::muc::{Muc, MucUser};
 use xmpp_parsers::presence::{Presence, Type as PresenceType};
 use xmpp_parsers::reactions::{Reaction, Reactions};
@@ -130,6 +131,23 @@ pub fn join(room: &str, nick: &str) -> Result<Presence, Error> {
     Ok(Presence::available()
         .with_to(to)
         .with_payload(Muc::new().with_history(History::new().with_maxstanzas(0))))
+}
+
+/// Leave a room: unavailable presence to our own occupant JID.
+pub fn leave(room: &str, nick: &str) -> Result<Presence, Error> {
+    if nick.is_empty() {
+        return Err(Error::InvalidArgument("empty nick".into()));
+    }
+    Ok(Presence::new(PresenceType::Unavailable).with_to(jid(&format!("{room}/{nick}"))?))
+}
+
+/// Whether a join presence reports that the join created the room (status 201, XEP-0045 7.2.2).
+pub fn room_created(p: &Presence) -> bool {
+    p.payloads
+        .iter()
+        .filter(|el| el.is("x", xmpp_parsers::ns::MUC_USER))
+        .filter_map(|el| MucUser::try_from(el.clone()).ok())
+        .any(|u| u.status.contains(&Status::RoomHasBeenCreated))
 }
 
 pub fn initial_presence() -> Presence {
@@ -885,6 +903,28 @@ mod tests {
     fn the_room_echoing_our_presence_completes_the_join() {
         let p = pres("<presence xmlns='jabber:client' from='room@rooms.example.org/bot'/>");
         assert_eq!(join_result(&p, ROOM, "bot"), Some(Ok(())));
+    }
+
+    #[test]
+    fn status_201_in_the_join_presence_means_the_room_was_created() {
+        let created = pres(
+            "<presence xmlns='jabber:client' from='room@rooms.example.org/bot'><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='owner' role='moderator'/><status code='110'/><status code='201'/></x></presence>",
+        );
+        assert!(room_created(&created));
+        let existing = pres(
+            "<presence xmlns='jabber:client' from='room@rooms.example.org/bot'><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='member' role='participant'/><status code='110'/></x></presence>",
+        );
+        assert!(!room_created(&existing));
+        let plain = pres("<presence xmlns='jabber:client' from='room@rooms.example.org/bot'/>");
+        assert!(!room_created(&plain));
+    }
+
+    #[test]
+    fn leave_should_send_unavailable_presence_to_the_occupant_jid() {
+        let p = leave(ROOM, "bot").unwrap();
+        assert_eq!(p.type_, PresenceType::Unavailable);
+        assert_eq!(p.to.unwrap().to_string(), "room@rooms.example.org/bot");
+        assert!(matches!(leave(ROOM, ""), Err(Error::InvalidArgument(_))));
     }
 
     #[test]

@@ -105,7 +105,9 @@ enum Cmd {
     Send(Stanza, Reply<()>),
     /// `scope` is the bare JID the result messages must come from; `None` means our own account.
     Iq(Iq, Pending, Option<String>),
-    Join(String, String, Reply<()>),
+    /// The reply carries whether the join created the room.
+    Join(String, String, Reply<bool>),
+    Leave(String, String, Reply<()>),
     Disconnect(oneshot::Sender<()>),
 }
 
@@ -249,10 +251,30 @@ impl XmppClient {
     /// Join an existing room and wait for the room to confirm. The room must already exist and be unlocked: this does not
     /// accept a default configuration. The client joins it again after a reconnect.
     pub async fn join_room(&self, room: &str, nick: &str) -> Result<(), Error> {
+        self.join_room_created(room, nick).await.map(|_| ())
+    }
+
+    /// Join like [`join_room`](Self::join_room) and report whether this join created the room (status 201). A new room is
+    /// locked until its owner configures it; the joiner is that owner.
+    pub async fn join_room_created(&self, room: &str, nick: &str) -> Result<bool, Error> {
         stanza::join(room, nick)?; // validate before anything is recorded
         let room = stanza::bare(room)?;
         self.ask("join room", |r| Cmd::Join(room, nick.to_string(), r))
             .await
+    }
+
+    /// Leave a room and do not join it again after a reconnect.
+    pub async fn leave_room(&self, room: &str, nick: &str) -> Result<(), Error> {
+        stanza::leave(room, nick)?;
+        let room = stanza::bare(room)?;
+        self.ask("leave room", |r| Cmd::Leave(room, nick.to_string(), r))
+            .await
+    }
+
+    /// Send an iq of type get or set and return the result. An error answer is [`Error::Server`]. Only the entity the iq was
+    /// addressed to (its `to`, or our own account without one) may answer.
+    pub async fn iq(&self, iq: Iq) -> Result<Iq, Error> {
+        self.ask("iq", |r| Cmd::Iq(iq, Pending::Iq(r), None)).await
     }
 
     /// Upload a file through the XEP-0363 service `upload_host` and return the URL to fetch it from.
@@ -361,7 +383,7 @@ struct Actor {
     /// Requests waiting for an answer, by iq id, with the `to` the answer must come from.
     pending: HashMap<String, (Option<Jid>, Pending)>,
     /// Joins waiting for the room's answer, keyed by room and nick.
-    joins: HashMap<(String, String), Reply<()>>,
+    joins: HashMap<(String, String), Reply<bool>>,
     /// Rooms to join again after a reconnect: room to nick.
     rooms: HashMap<String, String>,
     own_bare: String,
@@ -448,6 +470,19 @@ impl Actor {
                 self.joins.insert((room, nick), reply);
                 self.queue(Stanza::Presence(presence)).await;
             }
+            Cmd::Leave(room, nick, reply) => {
+                self.rooms.remove(&room);
+                self.joins.retain(|(r, _), _| *r != room);
+                self.parser.forget(&room);
+                let r = match stanza::leave(&room, &nick) {
+                    Ok(p) => {
+                        self.queue(Stanza::Presence(p)).await;
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                };
+                let _ = reply.send(r);
+            }
             Cmd::Disconnect(_) => {}
         }
     }
@@ -509,7 +544,8 @@ impl Actor {
                     .collect();
                 for (key, result) in answered {
                     if let Some(reply) = self.joins.remove(&key) {
-                        let _ = reply.send(result.map_err(Error::Server));
+                        let created = stanza::room_created(&p);
+                        let _ = reply.send(result.map(|()| created).map_err(Error::Server));
                     }
                 }
                 // a refused join, waited for or sent after a reconnect, is not sent again
@@ -922,5 +958,33 @@ mod offline {
         #[case] accepted: bool,
     ) {
         assert_eq!(check_slot_url(url).is_ok(), accepted, "{url}");
+    }
+
+    #[tokio::test]
+    async fn leave_room_should_ask_the_actor_to_leave_with_the_bare_room_and_the_nick() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let client = XmppClient { tx };
+        let call =
+            tokio::spawn(async move { client.leave_room("Room@Rooms.Example.org", "bot").await });
+        let Some(Cmd::Leave(room, nick, reply)) =
+            timeout(Duration::from_secs(2), rx.recv()).await.unwrap()
+        else {
+            panic!("no leave command was sent");
+        };
+        assert_eq!((room.as_str(), nick.as_str()), (ROOM, "bot"));
+        reply.send(Ok(())).unwrap();
+        call.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn leaving_a_room_should_drop_it_from_the_rooms_joined_again_after_a_reconnect() {
+        let (mut actor, _events) = offline();
+        actor.rooms.insert(ROOM.into(), "bot".into());
+        let (tx, rx) = oneshot::channel();
+        actor
+            .command(Cmd::Leave(ROOM.into(), "bot".into(), tx))
+            .await;
+        assert!(actor.rooms.is_empty());
+        rx.await.unwrap().unwrap();
     }
 }
