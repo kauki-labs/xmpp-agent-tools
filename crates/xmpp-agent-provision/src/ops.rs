@@ -17,8 +17,15 @@ pub struct Site {
 impl Site {
     /// `muc` is `rooms.<domain>`.
     pub fn new(domain: &str) -> Result<Self, Invalid> {
-        let host = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-';
-        if domain.is_empty() || !domain.chars().all(host) {
+        // Labels of 1 to 63 characters from [a-z0-9-], not starting or ending with a hyphen; 253 characters at most.
+        let label = |l: &str| {
+            (1..=63).contains(&l.len())
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        };
+        if domain.len() > 253 || !domain.split('.').all(label) {
             return Err(Invalid::Domain);
         }
         Ok(Self {
@@ -226,8 +233,10 @@ impl<A: Admin, S: Secrets> Provisioner<A, S> {
         Ok(self.admin.set_affiliation(&room, jid, affiliation).await?)
     }
 
-    /// Remove `jid` from the rooms of `groups`, then delete the account.
+    /// Remove an agent account from the rooms of `groups`, then delete it.
     pub async fn delete(&self, jid: &str, groups: &[&str]) -> Result<(), ProvisionError> {
+        // Only an agent account: never the admin, an org human or an account on another host.
+        assign_target(&self.site.domain, jid)?;
         for room in rooms_for(groups, &self.site.muc)? {
             self.admin
                 .set_affiliation(&room, jid, Affiliation::None)

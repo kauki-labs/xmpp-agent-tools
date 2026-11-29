@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-/// A failed call to the Prosody side. The text names the step and holds no secret.
+/// A failed call to the Prosody side. The text names the step. An implementation must never put a password, a stanza or a token in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdminError(String);
 

@@ -22,6 +22,9 @@ impl Affiliation {
 
 /// What the operations need from Prosody. An implementation is logged in as the admin account.
 ///
+/// Connect on the first call, not in the constructor: the operations validate their input before they call the admin, so bad
+/// input from an untrusted caller must not cost a login.
+///
 /// Every call fails with an [`AdminError`] on an error reply, a timeout or a lost session; none guesses. The futures are `Send`, so
 /// the operations can run on a multi-threaded runtime.
 pub trait Admin: Send + Sync {

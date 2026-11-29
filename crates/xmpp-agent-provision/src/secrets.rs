@@ -36,6 +36,8 @@ pub trait Secrets: Send + Sync {
 }
 
 /// 32 random bytes from the operating system, as 43 URL-safe characters.
+///
+/// Panics when the system generator fails: a predictable password is worse than a stopped run.
 pub struct OsSecrets;
 
 impl Secrets for OsSecrets {
