@@ -41,12 +41,26 @@ pub fn mcp_servers(settings: &Settings, exe: &Path) -> Vec<McpServer> {
                     .map(|document| McpServer {
                         name: "directory".to_owned(),
                         command: path(exe),
-                        args: vec!["mcp".to_owned(), "--directory".to_owned(), path(document)],
+                        args: directory_args(document, settings.live_snapshot.as_deref()),
                         env: Vec::new(),
                     })
             }
         })
         .collect()
+}
+
+/// `mcp --directory <document> [--snapshot <live snapshot>]`: the live snapshot `xmpp-agent` writes is the file the tools read.
+fn directory_args(document: &Path, snapshot: Option<&Path>) -> Vec<String> {
+    let mut args = vec![
+        "mcp".to_owned(),
+        "--directory".to_owned(),
+        document.to_string_lossy().into_owned(),
+    ];
+    if let Some(snapshot) = snapshot {
+        args.push("--snapshot".to_owned());
+        args.push(snapshot.to_string_lossy().into_owned());
+    }
+    args
 }
 
 #[cfg(test)]
