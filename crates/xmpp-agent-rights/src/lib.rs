@@ -15,12 +15,16 @@
 
 mod fakes;
 mod http;
+mod prosody;
+mod provision;
 mod service;
 mod token;
 mod validate;
 
 pub use fakes::{FakeAffiliations, FakeAudit, FakeBackend, FakeVerifier};
 pub use http::{Limits, TlsError, local_addr, respond, serve, tls_acceptor};
+pub use prosody::{Ask, XmppAffiliations};
+pub use provision::ProvisionerBackend;
 pub use service::{
     Affiliations, AuditEntry, AuditLog, BackendError, BackendErrorKind, BoxFuture, ConfigError,
     Created, Request, Response, RoomAffiliation, RoomBackend, Service, ServiceConfig,
