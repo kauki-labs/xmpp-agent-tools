@@ -152,20 +152,35 @@ pub fn room_created(p: &Presence) -> bool {
 
 /// The roster request (RFC 6121): an iq get of `jabber:iq:roster`.
 pub fn roster_get(id: &str) -> Iq {
-    let _ = id;
     Iq::Get {
         from: None,
         to: None,
-        id: String::new(),
+        id: id.to_string(),
         payload: xmpp_parsers::minidom::Element::bare("query", "jabber:iq:roster"),
     }
 }
 
 /// The bare JIDs of a roster result, casefolded, without the entries the server marks for removal and without any entry that is
-/// not a bare JID. An answer that is not a roster result is an error.
+/// not a JID. An answer that is not a roster result is an error.
 pub fn parse_roster(iq: &Iq) -> Result<Vec<String>, Error> {
-    let _ = iq;
-    Ok(Vec::new())
+    let not_a_roster = || Error::Server("the answer is not a roster".into());
+    let Iq::Result {
+        payload: Some(payload),
+        ..
+    } = iq
+    else {
+        return Err(not_a_roster());
+    };
+    if !payload.is("query", "jabber:iq:roster") {
+        return Err(not_a_roster());
+    }
+    // item by item: one entry that is not a JID must not hide the others
+    Ok(payload
+        .children()
+        .filter(|item| item.name() == "item" && item.attr("subscription") != Some("remove"))
+        .filter_map(|item| item.attr("jid")?.parse::<Jid>().ok())
+        .map(|jid| jid.to_bare().to_string())
+        .collect())
 }
 
 pub fn initial_presence() -> Presence {
@@ -382,6 +397,7 @@ impl Parser {
         let Some(from) = &p.from else {
             return Vec::new();
         };
+        let mut real_jid = None;
         // only a room we joined vouches for its occupants' real JIDs: anyone else could claim one
         if let Some(nick) = from.resource()
             && self.nicks.contains_key(&from.to_bare().to_string())
@@ -393,20 +409,26 @@ impl Parser {
                 .filter_map(|el| MucUser::try_from(el.clone()).ok())
                 .flat_map(|u| u.items)
                 .find_map(|i| i.jid);
-            match (available, real) {
+            // the full JID stays in the table, as `Groupchat` has always shown it; the presence shows the bare one
+            let full = match (available, real) {
                 (true, Some(real)) => {
                     self.occupants.insert(key, real.to_string());
+                    Some(real.to_string())
                 }
-                (false, _) => {
-                    self.occupants.remove(&key);
+                (true, None) => self.occupants.get(&key).cloned(),
+                (false, real) => {
+                    let known = self.occupants.remove(&key);
+                    real.map(|r| r.to_string()).or(known)
                 }
-                _ => {}
-            }
+            };
+            real_jid = full
+                .and_then(|f| f.parse::<Jid>().ok())
+                .map(|j| j.to_bare().to_string());
         }
         vec![Event::Presence {
             from: from.to_string(),
             available,
-            real_jid: None,
+            real_jid,
         }]
     }
 
@@ -704,7 +726,7 @@ mod tests {
             vec![Event::Presence {
                 from: "room@rooms.example.org/bob".into(),
                 available: true,
-                real_jid: None
+                real_jid: Some("bob@example.org".into())
             }]
         );
         let got = p.handle(&message("<message xmlns='jabber:client' from='room@rooms.example.org/bob' id='g1' type='groupchat'><body>yo</body></message>"));
@@ -757,7 +779,7 @@ mod tests {
             vec![Event::Presence {
                 from: "room@rooms.example.org/bob".into(),
                 available: false,
-                real_jid: None
+                real_jid: Some("bob@example.org".into())
             }]
         );
         let got = p.handle(&message("<message xmlns='jabber:client' from='room@rooms.example.org/bob' type='groupchat'><body>x</body></message>"));
