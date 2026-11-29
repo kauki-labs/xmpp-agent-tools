@@ -49,6 +49,25 @@ impl PermissionMode {
     }
 }
 
+/// Where the agent talks to people: in direct messages, or in the rooms it joins. Chosen at start; there is no switch at run time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChatMode {
+    /// Direct messages from the JIDs in `allowed`.
+    #[default]
+    Dm,
+    /// The rooms in `join_rooms`.
+    Rooms,
+}
+
+/// Default of `room_rate_limit`: messages per minute per room.
+pub const DEFAULT_ROOM_RATE_LIMIT: u32 = 6;
+/// Highest `room_rate_limit`.
+pub const MAX_ROOM_RATE_LIMIT: u32 = 600;
+/// Default of `agent_turn_cap`.
+pub const DEFAULT_AGENT_TURN_CAP: u32 = 2;
+/// Highest `agent_turn_cap`.
+pub const MAX_AGENT_TURN_CAP: u32 = 50;
+
 /// What the agent may be given besides the chat: each capability adds one MCP server to its session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Capability {
@@ -111,6 +130,16 @@ pub struct Env {
     pub directory_document: Option<String>,
     /// `XAT_ROOMS_CONFIG`.
     pub rooms_config: Option<String>,
+    /// `XAT_CHAT`: `dm` or `rooms`.
+    pub chat: Option<String>,
+    /// `XAT_JOIN_ROOMS`: bare room JIDs separated by commas or whitespace.
+    pub join_rooms: Option<String>,
+    /// `XAT_ROOM_NICK`.
+    pub room_nick: Option<String>,
+    /// `XAT_ROOM_RATE_LIMIT`.
+    pub room_rate_limit: Option<String>,
+    /// `XAT_AGENT_TURN_CAP`.
+    pub agent_turn_cap: Option<String>,
 }
 
 /// Why the settings are unusable. No variant holds a secret.
@@ -183,6 +212,16 @@ pub struct Settings {
     pub directory_document: Option<PathBuf>,
     /// The config file of `xmpp-agent-rooms`, for the `rooms` capability.
     pub rooms_config: Option<PathBuf>,
+    /// Direct messages or rooms.
+    pub chat: ChatMode,
+    /// The rooms to join in `rooms` mode: bare, lowercase room JIDs on the agent's domain or a subdomain of it.
+    pub join_rooms: Vec<String>,
+    /// The nickname in every room.
+    pub room_nick: String,
+    /// Messages the agent accepts per minute in one room; more are dropped. At least 1.
+    pub room_rate_limit: u32,
+    /// Consecutive turns that agent accounts (`bot-*`, `sbx-*`) may start in one room before a human speaks. At least 1.
+    pub agent_turn_cap: u32,
 }
 
 /// The keys of the config file. Unknown keys are an error, so a password written into the file is refused, not ignored.
@@ -208,6 +247,11 @@ struct FileSettings {
     capabilities: Option<Vec<String>>,
     directory: Option<DirectoryFile>,
     rooms: Option<RoomsFile>,
+    chat: Option<String>,
+    join_rooms: Option<Vec<String>>,
+    room_nick: Option<String>,
+    room_rate_limit: Option<i64>,
+    agent_turn_cap: Option<i64>,
 }
 
 /// The `[directory]` table. Unknown keys are an error here too.
@@ -499,6 +543,11 @@ impl Settings {
             capabilities,
             directory_document,
             rooms_config,
+            chat: ChatMode::Dm,
+            join_rooms: Vec::new(),
+            room_nick: String::new(),
+            room_rate_limit: DEFAULT_ROOM_RATE_LIMIT,
+            agent_turn_cap: DEFAULT_AGENT_TURN_CAP,
         })
     }
 
@@ -518,6 +567,9 @@ impl Settings {
         }
     }
 }
+
+#[cfg(test)]
+mod room_tests;
 
 #[cfg(test)]
 mod loading {
