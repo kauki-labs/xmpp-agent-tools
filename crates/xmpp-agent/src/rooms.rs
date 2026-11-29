@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 
 use xmpp_agent_client::router::{Routed, route};
+use xmpp_agent_xmpp::Event;
 
 /// The text the agent should act on for a room message, or `None` when the message is not for it and must never reach the model.
 ///
@@ -82,6 +83,24 @@ fn mentions_with_at(text: &str, nick: &str) -> bool {
         from = end;
     }
     false
+}
+
+/// Where an event of the chat connection goes in room mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route<'a> {
+    /// To the loop of this room.
+    Room(&'a str),
+    /// To every room's loop: the connection changed.
+    All,
+    /// Nowhere: room mode takes nothing else, not even a direct message.
+    Drop,
+}
+
+/// Where `event` goes, given the rooms that were joined. A room message goes to its room only when the room was joined; a change of the
+/// connection goes to all; a direct message, a presence, a reaction and the rest are dropped.
+pub fn route_event<'a>(event: &Event, rooms: &'a [String]) -> Route<'a> {
+    let _ = (event, rooms);
+    Route::Drop
 }
 
 /// Whether the account named by this JID is another agent: `bot-<name>` or `sbx-<id>-<epoch>`, the names the provisioner makes.

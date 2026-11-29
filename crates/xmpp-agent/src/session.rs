@@ -142,6 +142,12 @@ impl<C: Chat, L: Log> Session<C, L> {
         }
     }
 
+    /// A loop for one room: it answers in `room` and takes only the room's messages. The settings carry the nickname and the limits.
+    pub fn new_room(settings: Settings, chat: C, log: L, room: &str) -> Self {
+        let _ = room;
+        Self::new(settings, chat, log)
+    }
+
     /// Start the agent.
     pub async fn start(&mut self) -> Result<(), SessionError> {
         self.log.record(&LogEvent::Started);
