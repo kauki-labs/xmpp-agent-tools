@@ -9,6 +9,7 @@ mod document;
 mod jid;
 mod merge;
 mod model;
+mod render;
 
 pub use document::{
     Document, LoadError, MAX_ABOUT_CHARS, MAX_BYTES, MAX_ENTRIES, MAX_GUIDE_CHARS, VERSION, load,
@@ -19,3 +20,4 @@ pub use merge::merge;
 pub use model::{
     Directory, DocEntry, Entry, Kind, Live, LiveContact, LiveMember, LiveRoom, Presence, Source,
 };
+pub use render::{guide, parse_kind, render_list, render_whois};

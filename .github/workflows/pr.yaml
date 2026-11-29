@@ -136,7 +136,7 @@ jobs:
         run: |
           # The inner shell expands $(...), so the single quotes are on purpose.
           # shellcheck disable=SC2016
-          nix develop -c bash -euc 'XAT_TEST_PROSODY_BIN="$(command -v prosody)"; test -x "$XAT_TEST_PROSODY_BIN"; export XAT_TEST_PROSODY_BIN; cargo test --release --locked --workspace --test prosody'
+          nix develop -c bash -euc 'XAT_TEST_PROSODY_BIN="$(command -v prosody)"; test -x "$XAT_TEST_PROSODY_BIN"; export XAT_TEST_PROSODY_BIN; XAT_TEST_ORACLE_PYTHON="$(command -v python3)"; export XAT_TEST_ORACLE_PYTHON; export XAT_REQUIRE_ORACLE=1; cargo test --release --locked --workspace --test prosody --test parity'
 
   scrub:
     name: scrub
