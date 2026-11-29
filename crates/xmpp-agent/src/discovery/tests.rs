@@ -289,3 +289,28 @@ async fn forward_should_keep_calling_the_sink_after_the_output_is_closed() {
     task.await.unwrap();
     assert_eq!(*seen.lock().unwrap(), 2);
 }
+
+#[test]
+fn a_new_session_should_report_a_change_when_only_the_roster_or_only_a_room_had_presence() {
+    let mut roster_only = roster(&["ann@chat.example.org"]);
+    roster_only.apply(&presence("ann@chat.example.org/phone", true, None));
+    assert!(roster_only.apply(&Event::Reconnected { resumed: false }));
+
+    let mut room_only = Discovery::new();
+    room_only.join(ROOM, "bot");
+    room_only.apply(&presence(&format!("{ROOM}/bob"), true, None));
+    assert!(room_only.apply(&Event::Reconnected { resumed: false }));
+}
+
+#[test]
+fn a_new_session_should_report_no_change_when_nobody_was_known_to_be_online() {
+    let mut d = roster(&["ann@chat.example.org"]);
+    d.join(ROOM, "bot");
+    assert!(!d.apply(&Event::Reconnected { resumed: false }));
+    d.apply(&presence("ann@chat.example.org/phone", true, None));
+    d.apply(&Event::Reconnected { resumed: false });
+    assert!(
+        !d.apply(&Event::Reconnected { resumed: false }),
+        "already forgotten"
+    );
+}
