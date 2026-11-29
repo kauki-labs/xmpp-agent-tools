@@ -289,7 +289,7 @@ impl<C: Chat, L: Log> Session<C, L> {
                 real_jid,
                 body,
                 ..
-            } if self.room.is_some() => self.on_room_message(&room, &nick, real_jid, &body).await,
+            } => self.on_room_message(&room, &nick, real_jid, &body).await,
             Event::Groupchat { .. }
             | Event::Reaction { .. }
             | Event::ChatState { .. }
