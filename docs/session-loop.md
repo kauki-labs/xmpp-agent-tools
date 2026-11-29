@@ -1,4 +1,4 @@
-# The session loop (DM mode)
+# The session loop (DM mode and room mode)
 
 `xmpp-agent` connects a human on XMPP to one coding agent over ACP. Rooms, files, edits, reactions, history, mode switching and OMEMO
 are out of scope for this version.
@@ -66,6 +66,40 @@ Unknown keys are refused at every level, `[directory]` and `[rooms]` included. `
   the XMPP layer is silent. A turn that ends in an error is reported as such.
 - The operational log is one JSON object per line: starts, stops, approvals asked and decided, errors. It holds no message body and
   no secret.
+
+## Room mode
+
+`chat = "rooms"` (env `XAT_CHAT`) makes the agent work in the rooms of `join_rooms` instead of in direct messages. The mode is chosen at
+start; there is no switch at run time, and a direct message is ignored in room mode.
+
+| Key | Env | Meaning |
+| --- | --- | ------- |
+| `chat` | `XAT_CHAT` | `dm` (default) or `rooms`. |
+| `join_rooms` | `XAT_JOIN_ROOMS` | Bare room JIDs on the agent's domain or a subdomain. At least one in `rooms` mode. Joined at start and again after a reconnect. |
+| `room_nick` | `XAT_ROOM_NICK` | The nickname in every room. Default: the local part of the agent's JID. |
+| `room_rate_limit` | `XAT_ROOM_RATE_LIMIT` | Messages per minute per room that the agent takes. Default 6, 1 to 600. |
+| `agent_turn_cap` | `XAT_AGENT_TURN_CAP` | Consecutive turns that `bot-*` and `sbx-*` accounts may start in a room until a human speaks. Default 2, 1 to 50. |
+
+A bad value refuses to start (exit 2). There is no value for "unlimited".
+
+Each room has its own loop: its own agent process and ACP session, its own approvals and turn queue. Two rooms never share context, and
+`/stop`, `/new` and `/status` act on the room they are sent in. Everything the loop says goes to the room as a groupchat message.
+
+Rules, in the order they apply to a message of a joined room:
+
+1. The agent's own messages, edits (XEP-0308), other rooms and presences are ignored.
+2. The sender's real JID must be known (a room that hides real JIDs leaves the agent silent, and the message is logged as ignored) and
+   must be in `allowed` or `approvers`. Anyone else is ignored and logged.
+3. An answer to a pending approval counts without a mention, but only from an approver and only while an approval is pending in that
+   room. A bare `1` with nothing pending is dropped. A sender who is not an approver is told that only an approver can answer.
+4. Any other message reaches the agent only when it names it (`nick: ...`, `nick, ...`, `nick ...` at the start, or `@nick` anywhere) or is
+   a command of the bridge or of the harness. Plain text that does not name the agent, an unknown `/name` and a path such as `/etc/hosts`
+   are dropped and never reach the model. A mention is taken off the front before the text is routed.
+5. A human's message resets the count of consecutive turns that agent accounts started. A message from `bot-*` or `sbx-*` over
+   `agent_turn_cap` is dropped until a human speaks, and a message over `room_rate_limit` in the last minute is dropped. Both are logged
+   as `room limit` errors and answered with nothing.
+
+`xmpp-agent` writes no chat states in a room. The live snapshot of the directory tools lists the joined rooms and their occupants.
 
 ## Test against a real Prosody
 
