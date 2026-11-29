@@ -3068,6 +3068,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "xmpp-agent-xmpp",
+ "xmpp-parsers",
 ]
 
 [[package]]

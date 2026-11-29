@@ -13,8 +13,11 @@ name = "xmpp_agent_provision"
 [dependencies]
 getrandom.workspace = true
 serde.workspace = true
+tokio = { workspace = true }
+xmpp-agent-xmpp = { path = "../xmpp-agent-xmpp" }
+xmpp-parsers.workspace = true
 
 [dev-dependencies]
 rstest.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
