@@ -237,3 +237,15 @@ pub fn from_files(
         }
     }
 }
+
+/// Build the server from a directory document that is a file path or an `https://` URL, and optionally the live snapshot file. A URL
+/// that is not `https://` is refused, never read as a path. The error names the problem and never repeats the URL or a value from
+/// the document.
+pub fn from_source(
+    source: &str,
+    snapshot: Option<&std::path::Path>,
+    options: &crate::directory_url::FetchOptions,
+) -> Result<DirectoryServer, String> {
+    let _ = (source, snapshot, options);
+    Err("not implemented".to_owned())
+}

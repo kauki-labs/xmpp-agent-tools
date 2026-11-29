@@ -373,3 +373,47 @@ fn is_url_should_tell_a_url_from_a_path() {
         assert!(!is_url(text), "{text}");
     }
 }
+
+// ---- the server built from a URL ----
+
+use xmpp_agent::directory_tools::from_source;
+
+#[test]
+fn from_source_should_build_the_server_from_a_url_and_from_a_path() {
+    let server = start(Behavior::Ok(DOC.to_owned()));
+    assert!(from_source(&url(&server), None, &trusting(&server)).is_ok());
+    let dir = std::env::temp_dir().join(format!("xat-src-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("directory.json");
+    std::fs::write(&path, DOC).unwrap();
+    assert!(from_source(path.to_str().unwrap(), None, &FetchOptions::default()).is_ok());
+}
+
+#[test]
+fn from_source_should_refuse_a_url_that_is_not_https_instead_of_reading_it_as_a_path() {
+    let error = from_source(
+        "http://localhost:1/d.json?token=tok-secret",
+        None,
+        &FetchOptions::default(),
+    )
+    .unwrap_err();
+    assert!(error.contains("https"), "{error}");
+    assert!(
+        !error.contains("tok-secret") && !error.contains("localhost"),
+        "{error}"
+    );
+}
+
+#[test]
+fn from_source_should_name_a_failed_fetch_without_the_url() {
+    let server = start(Behavior::Status(404));
+    let error = from_source(&url(&server), None, &trusting(&server)).unwrap_err();
+    assert!(error.contains("404"), "{error}");
+    assert!(
+        !error.contains("directory.json") && !error.contains("localhost"),
+        "{error}"
+    );
+    let bad = start(Behavior::Ok(r#"{"version":3}"#.to_owned()));
+    let error = from_source(&url(&bad), None, &trusting(&bad)).unwrap_err();
+    assert!(error.contains("version"), "{error}");
+}
