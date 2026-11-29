@@ -30,15 +30,18 @@ pub struct Limits {
     pub head_timeout: Duration,
     /// Longest time one request may take from its head to its response.
     pub request_timeout: Duration,
+    /// Most connections served at once; a further one is closed at once.
+    pub max_connections: usize,
 }
 
 impl Limits {
-    /// 64 KiB of body, 10 s for the head, 30 s for a request.
+    /// 64 KiB of body, 10 s for the head, 30 s for a request, 256 connections.
     pub fn standard() -> Self {
         Self {
             max_body_bytes: 64 * 1024,
             head_timeout: Duration::from_secs(10),
             request_timeout: Duration::from_secs(30),
+            max_connections: 256,
         }
     }
 }

@@ -13,14 +13,17 @@
 //! Every call, allowed or refused, reaches the [`AuditLog`] with the caller JID when there is one. Neither a token nor a backend error
 //! text reaches a log or a response.
 
+mod audit;
 mod fakes;
 mod http;
 mod prosody;
 mod provision;
 mod service;
+mod settings;
 mod token;
 mod validate;
 
+pub use audit::{StderrAudit, audit_line};
 pub use fakes::{FakeAffiliations, FakeAudit, FakeBackend, FakeVerifier};
 pub use http::{Limits, TlsError, local_addr, respond, serve, tls_acceptor};
 pub use prosody::{Ask, XmppAffiliations};
@@ -30,5 +33,6 @@ pub use service::{
     Created, Request, Response, RoomAffiliation, RoomBackend, Service, ServiceConfig,
     TokenVerifier,
 };
+pub use settings::{Settings, SettingsError, parse_tokens};
 pub use token::{StaticTokenVerifier, constant_time_eq};
 pub use validate::{AgentJid, Assignable, RoomName};

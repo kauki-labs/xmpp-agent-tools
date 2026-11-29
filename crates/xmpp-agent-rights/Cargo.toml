@@ -14,9 +14,11 @@ hyper.workspace = true
 hyper-util.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
+toml.workspace = true
 xmpp-agent-provision = { path = "../xmpp-agent-provision" }
 xmpp-agent-xmpp = { path = "../xmpp-agent-xmpp" }
 xmpp-parsers.workspace = true
