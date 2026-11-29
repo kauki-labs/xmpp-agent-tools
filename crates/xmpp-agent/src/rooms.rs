@@ -48,7 +48,6 @@ fn strip_leading_mention<'a>(text: &'a str, nick: &str) -> Option<&'a str> {
     let rest = &text[nick.len()..];
     match rest.chars().next() {
         None => Some(rest),
-        Some(c) if is_nick_char(c) => None,
         Some(':' | ',') => Some(&rest[1..]),
         Some(c) if c.is_whitespace() => Some(rest),
         Some(_) => None,

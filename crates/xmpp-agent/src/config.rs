@@ -341,7 +341,7 @@ fn join_rooms(rooms: &[String], agent_jid: &str) -> Result<Vec<String>, ConfigEr
         let on_domain = domain == agent_domain
             || domain
                 .strip_suffix(agent_domain)
-                .is_some_and(|rest| rest.ends_with('.') && rest.len() > 1);
+                .is_some_and(|rest| rest.ends_with('.'));
         if !is_host(domain) || !on_domain {
             return Err(bad());
         }

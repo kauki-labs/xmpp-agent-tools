@@ -124,6 +124,8 @@ fn rooms_mode_should_refuse_an_empty_or_missing_room_list() {
 #[case("plans@rooms.chat.example.org\n")]
 #[case("plans@other.example.net")]
 #[case("plans@xchat.example.org")]
+#[case("plans@xxchat.example.org")]
+#[case("plans@.chat.example.org")]
 #[case("plans@chat.example.org.evil.net")]
 #[case("a@b@rooms.chat.example.org")]
 fn a_room_must_be_a_bare_jid_on_the_agents_domain_or_a_subdomain(#[case] room: &str) {
