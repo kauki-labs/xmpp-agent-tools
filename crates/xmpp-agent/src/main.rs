@@ -10,7 +10,7 @@ use xmpp_agent::chat::{Chat, RoomChat};
 use xmpp_agent::config::{ChatMode, Env, Settings};
 use xmpp_agent::discovery::Discovery;
 use xmpp_agent::log::{FileLog, Log, LogEvent, NoLog};
-use xmpp_agent::rooms::{Route, route_event};
+use xmpp_agent::rooms::{Delivery, Route, deliver, route_event};
 use xmpp_agent::session::{Session, SessionError};
 use xmpp_agent_directory::{Live, write_snapshot};
 use xmpp_agent_xmpp::{Config as XmppConfig, Event, XmppClient};
@@ -171,6 +171,17 @@ impl Log for SharedLog {
     }
 }
 
+/// An event the router could not hand to a room's loop is dropped, never waited for: one room that is behind must not hold up the
+/// others or the shutdown signal. The drop goes to the operational log.
+fn drop_note(log: &std::sync::Arc<dyn Log>, room: &str, delivery: Delivery) {
+    let what = match delivery {
+        Delivery::Sent => return,
+        Delivery::Full => format!("room {room}: the loop is behind, an event was dropped"),
+        Delivery::Closed => format!("room {room}: the loop is gone, an event was dropped"),
+    };
+    log.record(&LogEvent::Error { what });
+}
+
 /// Room mode: join every room, run one loop and one agent per room, and give each loop the events of its room. A change of the
 /// connection reaches every loop; a direct message reaches none. Ends when a loop ends, the connection ends for good or a signal comes.
 async fn run_rooms(settings: Settings) -> Result<(), String> {
@@ -232,13 +243,13 @@ async fn run_rooms(settings: Settings) -> Result<(), String> {
                 let Some(event) = event else { break };
                 match route_event(&event, &settings.join_rooms) {
                     Route::Room(room) => {
-                        if let Some((_, inbox)) = inboxes.iter().find(|(name, _)| name == room) {
-                            let _ = inbox.send(event).await;
+                        if let Some((name, inbox)) = inboxes.iter().find(|(name, _)| name == room) {
+                            drop_note(&log, name, deliver(inbox, event));
                         }
                     }
                     Route::All => {
-                        for (_, inbox) in &inboxes {
-                            let _ = inbox.send(event.clone()).await;
+                        for (name, inbox) in &inboxes {
+                            drop_note(&log, name, deliver(inbox, event.clone()));
                         }
                     }
                     Route::Drop => {}

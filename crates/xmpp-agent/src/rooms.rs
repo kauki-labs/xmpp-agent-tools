@@ -127,8 +127,12 @@ pub enum Delivery {
 
 /// Hand `event` to a room's inbox without waiting.
 pub fn deliver(inbox: &Sender<Event>, event: Event) -> Delivery {
-    let _ = (inbox, event);
-    Delivery::Sent
+    use tokio::sync::mpsc::error::TrySendError;
+    match inbox.try_send(event) {
+        Ok(()) => Delivery::Sent,
+        Err(TrySendError::Full(_)) => Delivery::Full,
+        Err(TrySendError::Closed(_)) => Delivery::Closed,
+    }
 }
 
 /// Whether the account named by this JID is another agent: `bot-<name>` or `sbx-<id>-<epoch>`, the names the provisioner makes.
@@ -202,8 +206,7 @@ impl TurnCap {
     /// What [`TurnCap::admit`] would answer, without counting: a human message may always start a turn, an agent message may while fewer
     /// than `cap` agent turns came in a row.
     pub fn would_admit(&self, from_agent: bool) -> bool {
-        let _ = from_agent;
-        true
+        !from_agent || self.consecutive < self.cap
     }
 
     /// Whether a message may start a turn. A human message always may and resets the count; an agent message may while fewer than
