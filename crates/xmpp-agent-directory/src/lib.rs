@@ -1,0 +1,16 @@
+//! The directory of rooms and accounts an agent can reach.
+//!
+//! [`merge`] is pure: it takes what live XMPP discovery found ([`Live`]) and the entries of a directory document ([`DocEntry`]) and
+//! returns a [`Directory`]. Live data wins for presence and for whether a room is joined; the document fills in what the agent has not
+//! seen, because Prosody rooms are hidden. An entry has no field for a credential or a token, and an account appears under a real JID
+//! only when the live source saw that JID.
+
+mod jid;
+mod merge;
+mod model;
+
+pub use jid::{Jid, JidError};
+pub use merge::merge;
+pub use model::{
+    Directory, DocEntry, Entry, Kind, Live, LiveContact, LiveMember, LiveRoom, Presence, Source,
+};
