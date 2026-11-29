@@ -387,3 +387,29 @@ fn service_should_keep_the_token_and_backend_text_out_of_logs_and_responses() {
         assert!(!text.contains("wrong-token-value"), "{text}");
     }
 }
+
+#[test]
+fn service_should_refuse_an_empty_or_spaced_token_when_the_verifier_would_accept_it() {
+    for token in ["", "two words", "tab\there"] {
+        let verifier = FakeVerifier::default().with(token, ADMIN);
+        let provisioner = Arc::new(FakeProvisioner::new("rooms.example.org"));
+        let service = Service::new(
+            ServiceConfig {
+                control_room: CONTROL.to_owned(),
+                domain: DOMAIN.to_owned(),
+            },
+            Arc::new(verifier),
+            Arc::new(affiliations()),
+            provisioner.clone(),
+            Arc::new(FakeAudit::default()),
+        );
+        let response = service.handle(&create(token, "plans"));
+        assert_eq!(response.status, 401, "{token:?}");
+        assert!(provisioner.calls().is_empty(), "{token:?}");
+    }
+}
+
+#[test]
+fn backend_error_should_say_that_a_backend_failed_when_it_is_printed() {
+    assert_eq!(BackendError.to_string(), "a backend failed");
+}
