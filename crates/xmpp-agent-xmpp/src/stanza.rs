@@ -132,6 +132,20 @@ pub fn join(room: &str, nick: &str) -> Result<Presence, Error> {
         .with_payload(Muc::new().with_history(History::new().with_maxstanzas(0))))
 }
 
+/// Leave a room: unavailable presence to our own occupant JID.
+pub fn leave(room: &str, nick: &str) -> Result<Presence, Error> {
+    if nick.is_empty() {
+        return Err(Error::InvalidArgument("empty nick".into()));
+    }
+    Ok(Presence::new(PresenceType::Unavailable).with_to(jid(&format!("{room}/{nick}"))?))
+}
+
+/// Whether a join presence reports that the join created the room (status 201, XEP-0045 7.2.2).
+pub fn room_created(p: &Presence) -> bool {
+    let _ = p;
+    false
+}
+
 pub fn initial_presence() -> Presence {
     Presence::available()
 }
@@ -885,6 +899,28 @@ mod tests {
     fn the_room_echoing_our_presence_completes_the_join() {
         let p = pres("<presence xmlns='jabber:client' from='room@rooms.example.org/bot'/>");
         assert_eq!(join_result(&p, ROOM, "bot"), Some(Ok(())));
+    }
+
+    #[test]
+    fn status_201_in_the_join_presence_means_the_room_was_created() {
+        let created = pres(
+            "<presence xmlns='jabber:client' from='room@rooms.example.org/bot'><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='owner' role='moderator'/><status code='110'/><status code='201'/></x></presence>",
+        );
+        assert!(room_created(&created));
+        let existing = pres(
+            "<presence xmlns='jabber:client' from='room@rooms.example.org/bot'><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='member' role='participant'/><status code='110'/></x></presence>",
+        );
+        assert!(!room_created(&existing));
+        let plain = pres("<presence xmlns='jabber:client' from='room@rooms.example.org/bot'/>");
+        assert!(!room_created(&plain));
+    }
+
+    #[test]
+    fn leave_should_send_unavailable_presence_to_the_occupant_jid() {
+        let p = leave(ROOM, "bot").unwrap();
+        assert_eq!(p.type_, PresenceType::Unavailable);
+        assert_eq!(p.to.unwrap().to_string(), "room@rooms.example.org/bot");
+        assert!(matches!(leave(ROOM, ""), Err(Error::InvalidArgument(_))));
     }
 
     #[test]
