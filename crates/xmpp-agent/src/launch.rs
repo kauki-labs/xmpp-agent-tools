@@ -4,15 +4,7 @@ use std::path::Path;
 
 use crate::config::{Capability, Settings};
 
-/// One entry of the `mcpServers` of an ACP `session/new`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpServer {
-    pub name: String,
-    pub command: String,
-    pub args: Vec<String>,
-    /// Environment of the server. Always empty: a secret never goes through here.
-    pub env: Vec<(String, String)>,
-}
+pub use xmpp_agent_acp::McpServer;
 
 /// The servers the granted capabilities add. `exe` is this binary, which serves the directory tools.
 pub fn mcp_servers(settings: &Settings, exe: &Path) -> Vec<McpServer> {

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::Receiver;
 use tokio::time::{sleep, timeout};
-use xmpp_agent_acp::{AcpSession, AgentEvent, Error, SpawnConfig};
+use xmpp_agent_acp::{AcpSession, AgentEvent, Error, McpServer, SpawnConfig};
 
 fn cfg() -> SpawnConfig {
     SpawnConfig {
@@ -13,6 +13,7 @@ fn cfg() -> SpawnConfig {
         args: vec![],
         env: vec![],
         cwd: std::env::temp_dir(),
+        mcp_servers: vec![],
     }
 }
 
@@ -434,4 +435,60 @@ async fn shutdown_also_stops_the_processes_the_agent_started() {
     let after = lines_in(&beat);
     let _ = std::fs::remove_file(&beat);
     assert_eq!(after, before, "the grandchild still runs");
+}
+
+fn servers() -> Vec<McpServer> {
+    vec![McpServer {
+        name: "directory".into(),
+        command: "/opt/xat/bin/xmpp-agent".into(),
+        args: vec!["mcp".into(), "--directory".into(), "/etc/d.json".into()],
+        env: vec![],
+    }]
+}
+
+/// What the agent must have received, compared as JSON values: the order of the keys in the text is not part of the contract.
+fn assert_servers(event: AgentEvent) {
+    let AgentEvent::Text(text) = event else {
+        panic!("not a text chunk: {event:?}");
+    };
+    let got: serde_json::Value = serde_json::from_str(&text).expect("the agent reported JSON");
+    assert_eq!(
+        got,
+        serde_json::json!([{
+            "name": "directory",
+            "command": "/opt/xat/bin/xmpp-agent",
+            "args": ["mcp", "--directory", "/etc/d.json"],
+            "env": [],
+        }])
+    );
+}
+
+#[tokio::test]
+async fn spawn_should_give_the_agent_the_mcp_servers_of_the_config() {
+    let mut c = cfg();
+    c.mcp_servers = servers();
+    let (s, mut rx) = AcpSession::spawn(c).await.unwrap();
+    let _ = ev(&mut rx).await; // the commands
+    s.prompt("mcpservers").await.unwrap();
+    assert_servers(ev(&mut rx).await);
+    s.shutdown().await;
+}
+
+#[tokio::test]
+async fn spawn_should_give_the_agent_no_mcp_server_when_the_config_has_none() {
+    let (s, mut rx) = AcpSession::spawn(cfg()).await.unwrap();
+    let _ = ev(&mut rx).await;
+    s.prompt("mcpservers").await.unwrap();
+    assert_eq!(ev(&mut rx).await, AgentEvent::Text("[]".into()));
+    s.shutdown().await;
+}
+
+#[tokio::test]
+async fn load_should_give_the_agent_the_mcp_servers_of_the_config() {
+    let mut c = cfg();
+    c.mcp_servers = servers();
+    let (s, mut rx) = AcpSession::load(c, "fake-1").await.unwrap();
+    s.prompt("mcpservers").await.unwrap();
+    assert_servers(ev(&mut rx).await);
+    s.shutdown().await;
 }

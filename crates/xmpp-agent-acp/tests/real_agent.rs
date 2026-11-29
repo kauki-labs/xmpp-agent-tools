@@ -31,6 +31,7 @@ async fn real_agent_answers_one_prompt() {
             "xmpp-agent-acp-test".into(),
         )],
         cwd: cwd.clone(),
+        mcp_servers: vec![],
     };
     let (s, mut rx) = match AcpSession::spawn(cfg).await {
         Ok(x) => x,

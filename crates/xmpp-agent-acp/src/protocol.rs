@@ -229,19 +229,48 @@ pub fn initialize_request(id: u64) -> Value {
     )
 }
 
-pub fn new_session_request(id: u64, cwd: &Path) -> Value {
+/// A stdio MCP server the agent starts for a session (the `mcpServers` of `session/new`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServer {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    /// Added to the server's environment. A secret does not belong here.
+    pub env: Vec<(String, String)>,
+}
+
+/// The `mcpServers` array of `session/new` and `session/load`.
+fn mcp_servers_json(servers: &[McpServer]) -> Value {
+    servers
+        .iter()
+        .map(|server| {
+            json!({
+                "name": server.name,
+                "command": server.command,
+                "args": server.args,
+                "env": server
+                    .env
+                    .iter()
+                    .map(|(name, value)| json!({"name": name, "value": value}))
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .collect()
+}
+
+pub fn new_session_request(id: u64, cwd: &Path, servers: &[McpServer]) -> Value {
     request(
         id,
         "session/new",
-        json!({"cwd": cwd.to_string_lossy(), "mcpServers": []}),
+        json!({"cwd": cwd.to_string_lossy(), "mcpServers": mcp_servers_json(servers)}),
     )
 }
 
-pub fn load_session_request(id: u64, session_id: &str, cwd: &Path) -> Value {
+pub fn load_session_request(id: u64, session_id: &str, cwd: &Path, servers: &[McpServer]) -> Value {
     request(
         id,
         "session/load",
-        json!({"sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": []}),
+        json!({"sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": mcp_servers_json(servers)}),
     )
 }
 

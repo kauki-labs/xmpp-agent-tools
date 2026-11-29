@@ -248,3 +248,81 @@ fn a_cap_of_one_should_allow_exactly_one_agent_turn_between_humans() {
     assert!(cap.admit(false));
     assert!(cap.admit(true));
 }
+
+fn groupchat(room: &str) -> Event {
+    Event::Groupchat {
+        room: room.to_owned(),
+        nick: "alice".to_owned(),
+        real_jid: None,
+        id: None,
+        body: "hi".to_owned(),
+        replaces: None,
+        from_self: false,
+    }
+}
+
+#[test]
+fn a_room_message_should_go_to_its_room_only_when_the_room_was_joined() {
+    let rooms = vec![
+        "plans@rooms.example.org".to_owned(),
+        "lab@rooms.example.org".to_owned(),
+    ];
+    assert_eq!(
+        route_event(&groupchat("lab@rooms.example.org"), &rooms),
+        Route::Room("lab@rooms.example.org")
+    );
+    assert_eq!(
+        route_event(&groupchat("plans@rooms.example.org"), &rooms),
+        Route::Room("plans@rooms.example.org")
+    );
+    assert_eq!(
+        route_event(&groupchat("other@rooms.example.org"), &rooms),
+        Route::Drop
+    );
+    assert_eq!(
+        route_event(&groupchat("plans@rooms.example.org"), &[]),
+        Route::Drop
+    );
+}
+
+#[test]
+fn a_change_of_the_connection_should_go_to_every_room() {
+    let rooms = vec!["plans@rooms.example.org".to_owned()];
+    for event in [
+        Event::Reconnecting,
+        Event::Reconnected { resumed: true },
+        Event::Reconnected { resumed: false },
+        Event::Disconnected("x".to_owned()),
+    ] {
+        assert_eq!(route_event(&event, &rooms), Route::All, "{event:?}");
+    }
+}
+
+#[test]
+fn a_direct_message_a_presence_a_reaction_and_a_chat_state_should_go_nowhere_in_room_mode() {
+    let rooms = vec!["plans@rooms.example.org".to_owned()];
+    for event in [
+        Event::Chat {
+            from: "alice@example.org/x".to_owned(),
+            id: None,
+            body: "hi".to_owned(),
+            replaces: None,
+        },
+        Event::Presence {
+            from: "plans@rooms.example.org/alice".to_owned(),
+            available: true,
+            real_jid: None,
+        },
+        Event::Reaction {
+            from: "plans@rooms.example.org/alice".to_owned(),
+            target_id: "1".to_owned(),
+            emojis: vec![],
+        },
+        Event::ChatState {
+            from: "alice@example.org/x".to_owned(),
+            state: "composing".to_owned(),
+        },
+    ] {
+        assert_eq!(route_event(&event, &rooms), Route::Drop, "{event:?}");
+    }
+}

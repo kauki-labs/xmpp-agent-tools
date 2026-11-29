@@ -5,5 +5,5 @@
 pub mod protocol;
 pub mod session;
 
-pub use protocol::{AgentEvent, Error, PermOption};
+pub use protocol::{AgentEvent, Error, McpServer, PermOption};
 pub use session::{AcpSession, SpawnConfig};
