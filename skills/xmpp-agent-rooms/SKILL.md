@@ -28,7 +28,7 @@ Exit code 0 means done. Exit code 1 prints the reason on stderr. Exit code 2 mea
 
 ## Rules for the inputs
 
-- Room name: `[a-z0-9_]{1,32}`. A name starting with `org_` is refused.
+- Room name: `[a-z0-9][a-z0-9_]{0,31}`. A name starting with `org_` is refused.
 - Member: a bare JID, `<local>@<domain>`, with no resource, slash or space.
 - Assign adds a member. Unassign removes one. You cannot grant admin or owner.
 

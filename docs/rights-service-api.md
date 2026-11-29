@@ -15,7 +15,7 @@ service checks them again and answers `400` for a violation.
 
 | Input | Rule |
 | ----- | ---- |
-| room name | matches `[a-z0-9_]{1,32}` over the whole string; a name starting with `org_` is refused |
+| room name | matches `[a-z0-9][a-z0-9_]{0,31}` over the whole string, as the provisioner's `ROOM_RE`; a name starting with `org_` is refused |
 | member JID | bare: one `@`, a non-empty local part, a non-empty domain, no `/`, no whitespace, no control character |
 | affiliation | `member` or `none` only; never `admin` or `owner` |
 

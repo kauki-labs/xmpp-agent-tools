@@ -5,7 +5,7 @@ use std::fmt;
 /// An input the client refuses before it sends any request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValidationError {
-    /// The room name does not match `[a-z0-9_]{1,32}`.
+    /// The room name does not match `[a-z0-9][a-z0-9_]{0,31}`.
     RoomName,
     /// The room name starts with `org_`, which is reserved.
     OrgPrefix,
@@ -18,7 +18,7 @@ pub enum ValidationError {
 impl fmt::Display for ValidationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::RoomName => "room name must match [a-z0-9_]{1,32}",
+            Self::RoomName => "room name must match [a-z0-9][a-z0-9_]{0,31}",
             Self::OrgPrefix => "room names starting with org_ are reserved",
             Self::Jid => {
                 "member must be a bare JID: <local>@<domain>, no resource, no slash, no whitespace"

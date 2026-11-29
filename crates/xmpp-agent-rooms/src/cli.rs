@@ -26,7 +26,7 @@ pub struct Cli {
 pub enum Command {
     /// Create a room.
     Create {
-        /// Room name, `[a-z0-9_]{1,32}`.
+        /// Room name, `[a-z0-9][a-z0-9_]{0,31}`.
         name: String,
     },
     /// Make a JID a member of a room.
