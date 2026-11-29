@@ -11,18 +11,98 @@ use xmpp_agent_client::router::{Routed, route};
 /// it is a command the router knows: a bridge command (`/stop`, `//stop`, `!stop`) or a command of the harness. A mention is taken off
 /// the front. Plain text that does not name the agent is dropped, and so is an unknown `/name`: nothing answers noise in a room.
 pub fn addressed(
-    _body: &str,
-    _nick: &str,
-    _harness_commands: &[&str],
-    _terminal_commands: &[&str],
+    body: &str,
+    nick: &str,
+    harness_commands: &[&str],
+    terminal_commands: &[&str],
 ) -> Option<String> {
-    let _ = route as fn(&str, &[&str], &[&str]) -> Routed;
-    None
+    let text = body.trim();
+    if let Some(rest) = strip_leading_mention(text, nick) {
+        let rest = rest.trim();
+        return (!rest.is_empty()).then(|| rest.to_owned());
+    }
+    if mentions_with_at(text, nick) {
+        return Some(text.to_owned());
+    }
+    match route(text, harness_commands, terminal_commands) {
+        Routed::Local(_) | Routed::Harness(_) => Some(text.to_owned()),
+        Routed::Prompt(_) | Routed::Rejected(_) => None,
+    }
+}
+
+/// A character that can continue a nickname: a mention ends before it is one of these.
+fn is_nick_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '.' | '_' | '-')
+}
+
+/// The text after a nickname at the start of `text` (`nick`, `@nick`), when the name is followed by the end, a space, `:` or `,`.
+fn strip_leading_mention<'a>(text: &'a str, nick: &str) -> Option<&'a str> {
+    if nick.is_empty() {
+        return None;
+    }
+    let text = text.strip_prefix('@').unwrap_or(text);
+    let head = text.get(..nick.len())?;
+    if !head.eq_ignore_ascii_case(nick) {
+        return None;
+    }
+    let rest = &text[nick.len()..];
+    match rest.chars().next() {
+        None => Some(rest),
+        Some(c) if is_nick_char(c) => None,
+        Some(':' | ',') => Some(&rest[1..]),
+        Some(c) if c.is_whitespace() => Some(rest),
+        Some(_) => None,
+    }
+}
+
+/// Whether `@nick` appears anywhere as a whole word, so that "please ask @helper" reaches the agent.
+fn mentions_with_at(text: &str, nick: &str) -> bool {
+    if nick.is_empty() {
+        return false;
+    }
+    let lower = text.to_lowercase();
+    let wanted = format!("@{}", nick.to_lowercase());
+    let mut from = 0;
+    while let Some(found) = lower[from..].find(&wanted) {
+        let start = from + found;
+        let end = start + wanted.len();
+        let before_ok = lower[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_nick_char(c));
+        let mut after = lower[end..].chars();
+        let after_ok = match after.next() {
+            None => true,
+            // a full stop that ends a sentence is not part of the name: "thanks @helper."
+            Some('.') => after.next().is_none_or(|c| !is_nick_char(c)),
+            Some(c) => !is_nick_char(c),
+        };
+        if before_ok && after_ok {
+            return true;
+        }
+        from = end;
+    }
+    false
 }
 
 /// Whether the account named by this JID is another agent: `bot-<name>` or `sbx-<id>-<epoch>`, the names the provisioner makes.
-pub fn is_agent_jid(_jid: &str) -> bool {
-    false
+pub fn is_agent_jid(jid: &str) -> bool {
+    let local = jid
+        .split_once('@')
+        .map_or("", |(local, _)| local)
+        .to_ascii_lowercase();
+    let run = |text: &str, max: usize, accept: fn(char) -> bool| {
+        (1..=max).contains(&text.len()) && text.chars().all(accept)
+    };
+    let alnum = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    match (local.strip_prefix("bot-"), local.strip_prefix("sbx-")) {
+        (Some(name), _) => run(name, 32, alnum),
+        (_, Some(rest)) => match rest.rsplit_once('-') {
+            Some((id, epoch)) => run(id, 40, alnum) && run(epoch, 12, |c| c.is_ascii_digit()),
+            None => false,
+        },
+        _ => false,
+    }
 }
 
 /// A sliding-window limit on the messages a room may give the agent.
@@ -45,8 +125,14 @@ impl RateLimiter {
     }
 
     /// Count a message at `now` (seconds, any origin) and say whether it is within the limit. A refused message is not counted.
-    pub fn allow(&mut self, _now: f64) -> bool {
-        let _ = (&self.max, &self.stamps);
+    pub fn allow(&mut self, now: f64) -> bool {
+        while self.stamps.front().is_some_and(|t| now - t >= WINDOW_SECS) {
+            self.stamps.pop_front();
+        }
+        if self.stamps.len() >= self.max as usize {
+            return false;
+        }
+        self.stamps.push_back(now);
         true
     }
 }
@@ -69,8 +155,15 @@ impl TurnCap {
 
     /// Whether a message may start a turn. A human message always may and resets the count; an agent message may while fewer than
     /// `cap` agent turns came in a row. A refused message is not counted.
-    pub fn admit(&mut self, _from_agent: bool) -> bool {
-        let _ = (self.cap, self.consecutive);
+    pub fn admit(&mut self, from_agent: bool) -> bool {
+        if !from_agent {
+            self.consecutive = 0;
+            return true;
+        }
+        if self.consecutive >= self.cap {
+            return false;
+        }
+        self.consecutive += 1;
         true
     }
 }
