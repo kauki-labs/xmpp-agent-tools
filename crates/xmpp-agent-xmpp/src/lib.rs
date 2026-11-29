@@ -45,8 +45,13 @@ pub enum Event {
     },
     /// A chat state notification (XEP-0085): `active`, `composing`, `paused`, `inactive` or `gone`.
     ChatState { from: String, state: String },
-    /// A contact or room occupant went on or offline.
-    Presence { from: String, available: bool },
+    /// A contact or room occupant went on or offline. `real_jid` is the occupant's bare real JID, known only for an occupant of a
+    /// room we joined whose room shows real JIDs (from its presence, or from the last one on leaving).
+    Presence {
+        from: String,
+        available: bool,
+        real_jid: Option<String>,
+    },
     /// The connection dropped and the client is trying again.
     Reconnecting,
     /// The connection is back after a drop. `resumed` is true when the server kept the session (XEP-0198): nothing was
