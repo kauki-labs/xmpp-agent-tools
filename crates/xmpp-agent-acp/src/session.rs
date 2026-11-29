@@ -18,7 +18,7 @@ use tokio::process::{ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
-use crate::protocol::{self, AgentEvent, Error, Incoming};
+use crate::protocol::{self, AgentEvent, Error, Incoming, McpServer};
 
 const EVENT_BUFFER: usize = 1024;
 const STDERR_LINES: usize = 20;
@@ -32,6 +32,8 @@ pub struct SpawnConfig {
     /// Added to the inherited environment.
     pub env: Vec<(String, String)>,
     pub cwd: PathBuf,
+    /// The MCP servers the agent starts for the session, given in `session/new` and `session/load`.
+    pub mcp_servers: Vec<McpServer>,
 }
 
 type RpcResult = Result<Value, (i64, String)>;
@@ -115,7 +117,7 @@ impl AcpSession {
         let (shared, rx) = start(&cfg)?;
         shared.call(protocol::initialize_request).await?;
         let r = shared
-            .call(|id| protocol::new_session_request(id, &cfg.cwd))
+            .call(|id| protocol::new_session_request(id, &cfg.cwd, &cfg.mcp_servers))
             .await?;
         let session_id = r
             .get("sessionId")
@@ -132,7 +134,7 @@ impl AcpSession {
         shared.call(protocol::initialize_request).await?;
         shared.replaying.store(true, Ordering::SeqCst);
         shared
-            .call(|id| protocol::load_session_request(id, session_id, &cfg.cwd))
+            .call(|id| protocol::load_session_request(id, session_id, &cfg.cwd, &cfg.mcp_servers))
             .await?;
         Ok((
             AcpSession {

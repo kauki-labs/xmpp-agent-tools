@@ -667,7 +667,8 @@ impl Settings {
     }
 
     /// How to start the agent.
-    pub fn spawn_config(&self) -> SpawnConfig {
+    /// `exe` is this binary, which serves the directory tools.
+    pub fn spawn_config(&self, exe: &Path) -> SpawnConfig {
         let mut args: Vec<String> = SECRET_ENV
             .iter()
             .flat_map(|name| ["-u".to_owned(), (*name).to_owned()])
@@ -679,6 +680,7 @@ impl Settings {
             args,
             env: vec![("CLAUDE_CODE_ENTRYPOINT".to_owned(), self.entrypoint.clone())],
             cwd: self.cwd.clone(),
+            mcp_servers: crate::launch::mcp_servers(self, exe),
         }
     }
 }
@@ -691,6 +693,8 @@ mod loading {
     use rstest::rstest;
 
     use super::*;
+
+    const EXE: &str = "/opt/xat/bin/xmpp-agent";
 
     const MINIMAL: &str = "jid = \"agent@chat.example.org\"\npassword_file = \"/run/secrets/xat\"\nallowed = [\"alice@chat.example.org\"]\n";
 
@@ -1074,7 +1078,9 @@ log_path = "/var/log/xat.jsonl"
         let file = format!(
             "{MINIMAL}agent_command = \"my-agent\"\nagent_args = [\"--acp\"]\ncwd = \"/home/user/work\"\nentrypoint = \"lab\"\n"
         );
-        let spawn = load(&file, &Env::default()).expect("loads").spawn_config();
+        let spawn = load(&file, &Env::default())
+            .expect("loads")
+            .spawn_config(Path::new(EXE));
         assert_eq!(spawn.command, "env");
         assert_eq!(
             spawn.args,
@@ -1095,11 +1101,28 @@ log_path = "/var/log/xat.jsonl"
     }
 
     #[test]
+    fn spawn_config_should_carry_the_mcp_servers_of_the_capabilities() {
+        let file = format!(
+            "{MINIMAL}capabilities = [\"directory\"]\n[directory]\ndocument = \"/etc/xat/directory.json\"\n"
+        );
+        let spawn = load(&file, &Env::default())
+            .expect("loads")
+            .spawn_config(Path::new(EXE));
+        assert_eq!(spawn.mcp_servers.len(), 1);
+        assert_eq!(spawn.mcp_servers[0].name, "directory");
+        assert_eq!(spawn.mcp_servers[0].command, "/opt/xat/bin/xmpp-agent");
+        let none = load(MINIMAL, &Env::default())
+            .expect("loads")
+            .spawn_config(Path::new(EXE));
+        assert!(none.mcp_servers.is_empty());
+    }
+
+    #[test]
     fn spawn_config_should_not_hand_the_password_to_the_agent_process() {
         let mut s = load(MINIMAL, &Env::default()).expect("loads");
         s.agent_command = "sh".to_owned();
         s.agent_args = vec!["-c".to_owned(), "printf '%s|%s|%s' \"$XAT_PASSWORD\" \"$XAT_PASSWORD_FILE\" \"$CLAUDE_CODE_ENTRYPOINT\"".to_owned()];
-        let spawn = s.spawn_config();
+        let spawn = s.spawn_config(Path::new(EXE));
         let out = std::process::Command::new(&spawn.command)
             .args(&spawn.args)
             .envs(spawn.env.iter().map(|(k, v)| (k, v)))
@@ -1159,7 +1182,7 @@ log_path = "/var/log/xat.jsonl"
     fn spawn_config_should_set_the_entrypoint_to_sandy_when_the_file_sets_none() {
         let spawn = load(MINIMAL, &Env::default())
             .expect("loads")
-            .spawn_config();
+            .spawn_config(Path::new(EXE));
         assert!(
             spawn
                 .env

@@ -299,12 +299,12 @@ fn builds_the_handshake_requests() {
     assert_eq!(init["params"]["clientCapabilities"], json!({}));
     assert_eq!(init["params"]["clientInfo"]["name"], "xmpp-agent-acp");
 
-    let new = new_session_request(2, Path::new("/work"));
+    let new = new_session_request(2, Path::new("/work"), &[]);
     assert_eq!(new["id"], 2);
     assert_eq!(new["method"], "session/new");
     assert_eq!(new["params"], json!({"cwd": "/work", "mcpServers": []}));
 
-    let load = load_session_request(3, "s9", Path::new("/work"));
+    let load = load_session_request(3, "s9", Path::new("/work"), &[]);
     assert_eq!(load["id"], 3);
     assert_eq!(load["method"], "session/load");
     assert_eq!(
@@ -348,4 +348,30 @@ fn builds_prompt_cancel_and_responses() {
         e["error"],
         json!({"code": -32601, "message": "no such method"})
     );
+}
+
+#[test]
+fn session_requests_should_carry_each_mcp_server_as_acp_names_them() {
+    let servers = [
+        McpServer {
+            name: "directory".into(),
+            command: "/opt/xat/bin/xmpp-agent".into(),
+            args: vec!["mcp".into(), "--directory".into(), "/etc/d.json".into()],
+            env: vec![],
+        },
+        McpServer {
+            name: "rooms".into(),
+            command: "xmpp-agent-rooms".into(),
+            args: vec![],
+            env: vec![("A".into(), "1".into()), ("B".into(), "2".into())],
+        },
+    ];
+    let expected = json!([
+        {"name": "directory", "command": "/opt/xat/bin/xmpp-agent", "args": ["mcp", "--directory", "/etc/d.json"], "env": []},
+        {"name": "rooms", "command": "xmpp-agent-rooms", "args": [], "env": [{"name": "A", "value": "1"}, {"name": "B", "value": "2"}]},
+    ]);
+    let new = new_session_request(2, Path::new("/work"), &servers);
+    assert_eq!(new["params"]["mcpServers"], expected);
+    let load = load_session_request(3, "s9", Path::new("/work"), &servers);
+    assert_eq!(load["params"]["mcpServers"], expected);
 }
