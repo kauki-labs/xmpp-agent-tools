@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
+use rmcp::ServiceExt;
 use tokio::sync::mpsc;
 use xmpp_agent::chat::Chat;
 use xmpp_agent::config::{Env, Settings};
@@ -21,6 +22,18 @@ struct Args {
     /// Validate the config and exit: 0 when it is usable, 2 when it is not.
     #[arg(long)]
     check_config: bool,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, clap::Subcommand)]
+enum Command {
+    /// Serve the read-only directory tools (directory_list, directory_whois, guide) as an MCP server on stdio.
+    Mcp {
+        /// The directory document, a JSON file.
+        #[arg(long)]
+        directory: PathBuf,
+    },
 }
 
 /// Exit code for a config that cannot be used.
@@ -106,8 +119,43 @@ async fn run(settings: Settings) -> Result<(), String> {
     outcome
 }
 
+/// Serve the directory tools on stdio until the client closes it. Stdout carries the protocol only.
+fn serve_mcp(directory: &Path) -> ExitCode {
+    let server = match xmpp_agent::directory_tools::from_document(directory) {
+        Ok(server) => server,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(EXIT_CONFIG);
+        }
+    };
+    let outcome = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())
+        .and_then(|runtime| {
+            runtime.block_on(async {
+                let running = server
+                    .serve(rmcp::transport::stdio())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                running.waiting().await.map_err(|e| e.to_string())?;
+                Ok::<(), String>(())
+            })
+        });
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args = Args::parse();
+    if let Some(Command::Mcp { directory }) = &args.command {
+        return serve_mcp(directory);
+    }
     let settings = match load_settings(&args) {
         Ok(settings) => settings,
         Err(error) => {

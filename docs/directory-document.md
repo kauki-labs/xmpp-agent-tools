@@ -49,3 +49,11 @@ document is the identity component's statement of what the agent may know, so ev
 live discovery saw without a real JID stays `room@host/nick`.
 
 Version 2 is a new file format. This crate reads version 1 only and refuses the rest.
+
+## Serving it
+
+`xmpp-agent mcp --directory FILE` loads the file and serves three read-only MCP tools on stdio: `directory_list` (optional `kind`:
+`room`, `account` or `occupant`), `directory_whois` (`jid`) and `guide` (the built-in text, then `More guidance: <guide>` when the
+document has one). The tool list is fixed and holds no room-creation tool; those are in `xmpp-agent-rooms`. A bad document stops the
+start with exit code 2 and one line on stderr; stdout carries the protocol only. Until live discovery is wired in, every entry comes
+from the document: rooms show as `not joined` and accounts as `unknown`.
