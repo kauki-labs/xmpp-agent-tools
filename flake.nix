@@ -24,6 +24,9 @@
       ];
       imports = [ inputs.treefmt-nix.flakeModule ];
 
+      # The NixOS module of the rights service. It runs nothing by itself: a host enables it.
+      flake.nixosModules.xmpp-agent-rights = import ./nix/rights-module.nix { inherit (inputs) self; };
+
       perSystem =
         {
           config,
@@ -57,12 +60,20 @@
           formatter = config.treefmt.build.wrapper;
 
           # One named output per CI check: `nix build -L .#checks.<system>.<name>`.
-          checks = xat.checks // {
-            fmt = config.treefmt.build.check inputs.self;
-          };
+          checks =
+            xat.checks
+            // import ./nix/rights-check.nix {
+              inherit inputs pkgs;
+              package = xat.rightsPackage;
+              module = inputs.self.nixosModules.xmpp-agent-rights;
+            }
+            // {
+              fmt = config.treefmt.build.check inputs.self;
+            };
 
           # The workspace build: the libraries and the binaries (`xmpp-agent-rooms`).
           packages.default = xat.package;
+          packages.xmpp-agent-rights = xat.rightsPackage;
 
           # `nix run .#audit`: cargo audit against a fresh clone of the RustSec database (the weekly workflow runs it).
           apps.audit = {
