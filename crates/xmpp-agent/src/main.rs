@@ -6,11 +6,12 @@ use std::process::ExitCode;
 use clap::Parser;
 use rmcp::ServiceExt;
 use tokio::sync::mpsc;
-use xmpp_agent::chat::Chat;
-use xmpp_agent::config::{Env, Settings};
+use xmpp_agent::chat::{Chat, RoomChat};
+use xmpp_agent::config::{ChatMode, Env, Settings};
 use xmpp_agent::discovery::Discovery;
 use xmpp_agent::log::{FileLog, Log, LogEvent, NoLog};
-use xmpp_agent::session::Session;
+use xmpp_agent::rooms::{Route, route_event};
+use xmpp_agent::session::{Session, SessionError};
 use xmpp_agent_directory::{Live, write_snapshot};
 use xmpp_agent_xmpp::{Config as XmppConfig, Event, XmppClient};
 
@@ -128,8 +129,13 @@ async fn start_discovery(
     client: &XmppClient,
     events: mpsc::Receiver<Event>,
     path: PathBuf,
+    rooms: &[String],
+    nick: &str,
 ) -> mpsc::Receiver<Event> {
     let mut discovery = Discovery::new();
+    for room in rooms {
+        discovery.join(room, nick);
+    }
     match client.roster().await {
         Ok(jids) => discovery.set_roster(&jids),
         Err(error) => eprintln!("warning: live discovery has no roster: {error}"),
@@ -156,7 +162,115 @@ async fn start_discovery(
     rx
 }
 
+/// A log that several loops share.
+struct SharedLog(std::sync::Arc<dyn Log>);
+
+impl Log for SharedLog {
+    fn record(&self, event: &LogEvent) {
+        self.0.record(event);
+    }
+}
+
+/// Room mode: join every room, run one loop and one agent per room, and give each loop the events of its room. A change of the
+/// connection reaches every loop; a direct message reaches none. Ends when a loop ends, the connection ends for good or a signal comes.
+async fn run_rooms(settings: Settings) -> Result<(), String> {
+    let config = XmppConfig {
+        jid: settings.jid.clone(),
+        password: settings.password.expose().to_owned(),
+        server: settings.server.clone(),
+    };
+    let (client, events) = XmppClient::connect(config)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut events = match settings.live_snapshot.clone() {
+        Some(path) => {
+            start_discovery(
+                &client,
+                events,
+                path,
+                &settings.join_rooms,
+                &settings.room_nick,
+            )
+            .await
+        }
+        None => events,
+    };
+    let log: std::sync::Arc<dyn Log> = match settings.log_path.clone() {
+        Some(path) => std::sync::Arc::new(FileLog::new(&path)),
+        None => std::sync::Arc::new(NoLog),
+    };
+    let mut inboxes: Vec<(String, mpsc::Sender<Event>)> = Vec::new();
+    let mut loops = tokio::task::JoinSet::new();
+    let mut started: Result<(), String> = Ok(());
+    for room in &settings.join_rooms {
+        if let Err(error) = client.join_room(room, &settings.room_nick).await {
+            started = Err(format!("cannot join {room}: {error}"));
+            break;
+        }
+        let mut session = Session::new_room(
+            settings.clone(),
+            RoomChat::new(client.clone()),
+            SharedLog(log.clone()),
+            room,
+        );
+        if let Err(error) = session.start().await {
+            started = Err(format!("{room}: {error}"));
+            break;
+        }
+        let (tx, mut rx) = mpsc::channel(64);
+        inboxes.push((room.clone(), tx));
+        loops.spawn(async move {
+            let outcome = session.run(&mut rx).await;
+            session.shutdown().await;
+            outcome
+        });
+    }
+    let mut outcome = started;
+    while outcome.is_ok() {
+        tokio::select! {
+            event = events.recv() => {
+                let Some(event) = event else { break };
+                match route_event(&event, &settings.join_rooms) {
+                    Route::Room(room) => {
+                        if let Some((_, inbox)) = inboxes.iter().find(|(name, _)| name == room) {
+                            let _ = inbox.send(event).await;
+                        }
+                    }
+                    Route::All => {
+                        for (_, inbox) in &inboxes {
+                            let _ = inbox.send(event.clone()).await;
+                        }
+                    }
+                    Route::Drop => {}
+                }
+            }
+            ended = loops.join_next(), if !loops.is_empty() => {
+                // a loop that ends takes the whole process with it: a room that is silently dead is worse than a restart
+                outcome = match ended {
+                    Some(Ok(Ok(()))) | None => Err("a room loop ended".to_owned()),
+                    Some(Ok(Err(error))) => Err(error.to_string()),
+                    Some(Err(error)) => Err(format!("a room loop failed: {error}")),
+                };
+            }
+            () = shutdown_signal() => break,
+        }
+    }
+    drop(inboxes);
+    while let Some(ended) = loops.join_next().await {
+        if let Ok(Err(SessionError::Disconnected(reason))) = ended
+            && outcome.is_ok()
+        {
+            outcome = Err(format!("disconnected: {reason}"));
+        }
+    }
+    client.disconnect().await;
+    outcome
+}
+
 async fn run(settings: Settings) -> Result<(), String> {
+    if settings.chat == ChatMode::Rooms {
+        return run_rooms(settings).await;
+    }
     let server = settings.server.clone();
     let config = XmppConfig {
         jid: settings.jid.clone(),
@@ -167,7 +281,7 @@ async fn run(settings: Settings) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     let events = match settings.live_snapshot.clone() {
-        Some(path) => start_discovery(&client, events, path).await,
+        Some(path) => start_discovery(&client, events, path, &[], "").await,
         None => events,
     };
     let outcome = match settings.log_path.clone() {

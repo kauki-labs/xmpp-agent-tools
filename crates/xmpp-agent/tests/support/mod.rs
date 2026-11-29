@@ -100,6 +100,19 @@ impl FakeChat {
         }
     }
 
+    /// Wait until `to` has had at least `count` messages whose body is exactly `body`.
+    pub async fn wait_for_count(&self, to: &str, body: &str, count: usize) {
+        let deadline = Instant::now() + WAIT;
+        while self.bodies(to).iter().filter(|b| *b == body).count() < count {
+            assert!(
+                Instant::now() < deadline,
+                "fewer than {count} messages {body:?} to {to}; sent: {:#?}",
+                self.all()
+            );
+            sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     /// Wait for a chat state sent to `to`.
     pub async fn wait_for_state(&self, to: &str, state: &str) {
         let deadline = Instant::now() + WAIT;
@@ -200,6 +213,40 @@ impl Rig {
             tx,
             task,
         }
+    }
+
+    /// The loop of one room, as `Session::new_room` builds it.
+    pub async fn start_room(settings: Settings, room: &str) -> Self {
+        let chat = FakeChat::default();
+        let log = MemoryLog::default();
+        let mut session = Session::new_room(settings, chat.clone(), log.clone(), room);
+        session.start().await.expect("the agent starts");
+        let (tx, mut rx) = mpsc::channel(64);
+        let task = tokio::spawn(async move {
+            let outcome = session.run(&mut rx).await;
+            session.shutdown().await;
+            outcome
+        });
+        Self {
+            chat,
+            log,
+            tx,
+            task,
+        }
+    }
+
+    /// A message in `room` from the occupant `nick`, whose real JID is `real` when the room shows it.
+    pub async fn groupchat(&self, room: &str, nick: &str, real: Option<&str>, body: &str) {
+        self.event(Event::Groupchat {
+            room: room.to_owned(),
+            nick: nick.to_owned(),
+            real_jid: real.map(str::to_owned),
+            id: None,
+            body: body.to_owned(),
+            replaces: None,
+            from_self: false,
+        })
+        .await;
     }
 
     /// A one-to-one message from `from` (a full or bare JID).

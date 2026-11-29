@@ -27,6 +27,7 @@ use crate::format::{
     rejection_text, status_text, tool_line, turn_messages,
 };
 use crate::log::{ERROR_MAX_CHARS, Log, LogEvent};
+use crate::rooms::{RateLimiter, TurnCap, addressed, is_agent_jid};
 
 /// The approvals context: there is one conversation, so one context.
 const CONTEXT: &str = "dm";
@@ -88,6 +89,18 @@ pub struct Session<C, L> {
     /// Humans who were told the agent is gone; cleared by `/new`.
     told_dead: HashSet<String>,
     waiting: HashMap<String, Waiting>,
+    /// Set in room mode: the room this loop serves and its limits.
+    room: Option<RoomState>,
+    /// The clock of the room limiter, in seconds since the loop was built.
+    clock: Instant,
+}
+
+/// What a loop in room mode knows about its room.
+struct RoomState {
+    jid: String,
+    nick: String,
+    limiter: RateLimiter,
+    cap: TurnCap,
 }
 
 fn bare(jid: &str) -> String {
@@ -140,7 +153,22 @@ impl<C: Chat, L: Log> Session<C, L> {
             stopped: false,
             told_dead: HashSet::new(),
             waiting: HashMap::new(),
+            room: None,
+            clock: started,
         }
+    }
+
+    /// A loop for one room: it answers in `room` and takes only the room's messages. The settings carry the nickname and the limits.
+    pub fn new_room(settings: Settings, chat: C, log: L, room: &str) -> Self {
+        let state = RoomState {
+            jid: room.to_lowercase(),
+            nick: settings.room_nick.clone(),
+            limiter: RateLimiter::new(settings.room_rate_limit),
+            cap: TurnCap::new(settings.agent_turn_cap),
+        };
+        let mut session = Self::new(settings, chat, log);
+        session.room = Some(state);
+        session
     }
 
     /// Start the agent.
@@ -227,7 +255,9 @@ impl<C: Chat, L: Log> Session<C, L> {
         }
     }
 
+    /// Everything goes to the room in room mode, whoever it is for.
     async fn say(&self, to: &str, body: &str) {
+        let to = self.room.as_ref().map_or(to, |room| room.jid.as_str());
         if let Err(error) = self.chat.send(to, body).await {
             self.log.record(&LogEvent::Error {
                 what: format!("send failed: {error}"),
@@ -236,6 +266,9 @@ impl<C: Chat, L: Log> Session<C, L> {
     }
 
     async fn typing(&self, to: &str, state: &str) {
+        if self.room.is_some() {
+            return; // a typing indication in a room tells everyone nothing useful
+        }
         // A lost typing indication is not worth a log line.
         let _ = self.chat.state(to, state).await;
     }
@@ -246,7 +279,18 @@ impl<C: Chat, L: Log> Session<C, L> {
             Event::Chat {
                 replaces: Some(_), ..
             } => {}
+            // In room mode a direct message is not for this loop, and in direct-message mode a room message is not.
+            Event::Chat { .. } if self.room.is_some() => {}
             Event::Chat { from, body, .. } => self.on_message(&from, &body).await,
+            Event::Groupchat {
+                replaces: None,
+                from_self: false,
+                room,
+                nick,
+                real_jid,
+                body,
+                ..
+            } => self.on_room_message(&room, &nick, real_jid, &body).await,
             Event::Groupchat { .. }
             | Event::Reaction { .. }
             | Event::ChatState { .. }
@@ -264,13 +308,82 @@ impl<C: Chat, L: Log> Session<C, L> {
             self.log.record(&LogEvent::IgnoredSender { from: sender });
             return;
         }
-        // An approver may answer approvals without being allowed to talk to the agent. The broker decides who counts.
-        let reply = self.broker().handle_reply(&sender, CONTEXT, body);
+        if self.approval_reply(&sender, body, may_talk).await {
+            return;
+        }
+        self.dispatch(&sender, body).await;
+    }
+
+    /// A message of a room, with the rules of room mode: the sender's real JID must be allowed or an approver, an approver's answer to a
+    /// pending approval counts without a mention, and any other message must name the agent or be a command. A message over the
+    /// room's rate limit, or from an agent account over its turn cap, is dropped.
+    async fn on_room_message(
+        &mut self,
+        room: &str,
+        nick: &str,
+        real_jid: Option<String>,
+        body: &str,
+    ) {
+        let Some(state) = self.room.as_ref() else {
+            return;
+        };
+        if room != state.jid {
+            return;
+        }
+        let Some(real) = real_jid else {
+            self.log.record(&LogEvent::IgnoredSender {
+                from: format!("{room}/{nick}"),
+            });
+            return;
+        };
+        let sender = bare(&real);
+        let may_talk = self.settings.allowed.contains(&sender);
+        if !may_talk && !self.settings.approvers.contains(&sender) {
+            self.log.record(&LogEvent::IgnoredSender { from: sender });
+            return;
+        }
+        if self.approval_reply(&sender, body, may_talk).await {
+            return;
+        }
+        let from_agent = is_agent_jid(&sender);
+        if may_talk && !from_agent {
+            // a human spoke: the count of agent turns starts again, whether or not the message was for the agent
+            if let Some(state) = self.room.as_mut() {
+                state.cap.admit(false);
+            }
+        }
+        let text = {
+            let names: Vec<&str> = self.harness_commands.iter().map(String::as_str).collect();
+            let nick = self.room.as_ref().map_or("", |state| state.nick.as_str());
+            addressed(body, nick, &names, &TERMINAL_COMMANDS)
+        };
+        let Some(text) = text else {
+            return;
+        };
+        let now = self.clock.elapsed().as_secs_f64();
+        let admitted = self.room.as_mut().is_some_and(|state| {
+            state.limiter.allow(now) && (!from_agent || state.cap.admit(true))
+        });
+        if !admitted {
+            self.log.record(&LogEvent::Error {
+                what: "room limit: a message was dropped".to_owned(),
+            });
+            return;
+        }
+        self.dispatch(&sender, &text).await;
+    }
+
+    /// An approver's answer to a pending approval. `true` when the message was dealt with here and must go no further. An approver may
+    /// answer approvals without being allowed to talk to the agent; the broker decides who counts.
+    async fn approval_reply(&mut self, sender: &str, body: &str, may_talk: bool) -> bool {
+        let reply = self.broker().handle_reply(sender, CONTEXT, body);
         match reply.kind {
-            ReplyKind::NotAReply if may_talk => {}
+            ReplyKind::NotAReply if may_talk => false,
             ReplyKind::NotAReply => {
-                self.log.record(&LogEvent::IgnoredSender { from: sender });
-                return;
+                self.log.record(&LogEvent::IgnoredSender {
+                    from: sender.to_owned(),
+                });
+                true
             }
             ReplyKind::Decided | ReplyKind::Next => {
                 // The confirmation of a decision is in the decision's notice, that of a question step in the reply's.
@@ -279,12 +392,12 @@ impl<C: Chat, L: Log> Session<C, L> {
                     _ => reply.notice.clone(),
                 };
                 if !notice.is_empty() {
-                    self.say(&sender, &honest_approval_text(&notice)).await;
+                    self.say(sender, &honest_approval_text(&notice)).await;
                 }
                 if let Some(decision) = reply.decision {
-                    self.apply(decision, Some(&sender)).await;
+                    self.apply(decision, Some(sender)).await;
                 }
-                return;
+                true
             }
             ReplyKind::Forbidden => {
                 let notice = if reply.notice.is_empty() {
@@ -292,27 +405,31 @@ impl<C: Chat, L: Log> Session<C, L> {
                 } else {
                     reply.notice
                 };
-                self.say(&sender, &notice).await;
-                return;
+                self.say(sender, &notice).await;
+                true
             }
             ReplyKind::UnknownRequest | ReplyKind::Ambiguous | ReplyKind::Invalid => {
                 if !reply.notice.is_empty() {
-                    self.say(&sender, &reply.notice).await;
+                    self.say(sender, &reply.notice).await;
                 }
-                return;
+                true
             }
         }
+    }
+
+    /// Route a message that is for the agent and act on it.
+    async fn dispatch(&mut self, sender: &str, body: &str) {
         let routed = {
             let names: Vec<&str> = self.harness_commands.iter().map(String::as_str).collect();
             route(body, &names, &TERMINAL_COMMANDS)
         };
         match routed {
-            Routed::Prompt(prompt) => self.prompt(&sender, &prompt.text).await,
-            Routed::Harness(command) => self.prompt(&sender, &command.text).await,
-            Routed::Local(command) => self.local(&sender, &command).await,
+            Routed::Prompt(prompt) => self.prompt(sender, &prompt.text).await,
+            Routed::Harness(command) => self.prompt(sender, &command.text).await,
+            Routed::Local(command) => self.local(sender, &command).await,
             Routed::Rejected(rejected) => {
                 if let Some(text) = rejection_text(&rejected) {
-                    self.say(&sender, &text).await;
+                    self.say(sender, &text).await;
                 }
             }
         }
