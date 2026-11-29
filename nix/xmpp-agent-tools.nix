@@ -91,7 +91,8 @@ in
     pkgs.cargo-mutants
     pkgs.actionlint
     pkgs.zizmor
-    pkgs.python3
+    # slixmpp is the Python oracle of `crates/xmpp-agent-provision/tests/parity.rs`.
+    (pkgs.python3.withPackages (ps: [ ps.slixmpp ]))
   ]
   # The tests in `crates/*/tests/prosody.rs` need a Prosody, openssl and `kill`. They run in the dev shell, not as a flake
   # check: the Nix build sandbox has no resolv.conf, and the XMPP client times out there. nixpkgs builds prosody for Linux only.
