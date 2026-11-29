@@ -197,3 +197,6 @@ fn classify(error: &ureq::Error) -> FetchError {
         _ => FetchError::Other,
     }
 }
+
+#[cfg(test)]
+mod tests;
