@@ -43,3 +43,14 @@ pub trait Admin: Send + Sync {
         affiliation: Affiliation,
     ) -> impl Future<Output = Result<(), AdminError>> + Send;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_affiliation_should_name_itself_the_way_xep_0045_does() {
+        assert_eq!(Affiliation::Member.as_str(), "member");
+        assert_eq!(Affiliation::None.as_str(), "none");
+    }
+}

@@ -103,3 +103,50 @@ impl From<AdminError> for ProvisionError {
         Self::Admin(e)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_errors_should_say_what_went_wrong() {
+        assert_eq!(
+            AdminError::new("add-user: refused").to_string(),
+            "add-user: refused"
+        );
+        assert_eq!(
+            Invalid::Ttl(86_400).to_string(),
+            "ttl must be 1..86400 seconds"
+        );
+        assert!(
+            Invalid::AssignTarget("chat.example.org".into())
+                .to_string()
+                .ends_with("on chat.example.org")
+        );
+        for invalid in [
+            Invalid::SandboxId,
+            Invalid::Group,
+            Invalid::Room,
+            Invalid::OrgRoom,
+            Invalid::User,
+            Invalid::BotNeedsGroup,
+            Invalid::OrgGroup,
+            Invalid::Domain,
+        ] {
+            assert!(!invalid.to_string().is_empty(), "{invalid:?}");
+        }
+        let both = ProvisionError::Incomplete {
+            cause: AdminError::new("room: boom"),
+            cleanup: AdminError::new("delete-user: refused"),
+        };
+        assert_eq!(
+            both.to_string(),
+            "room: boom; the cleanup failed too, check for leftovers: delete-user: refused"
+        );
+        assert_eq!(ProvisionError::Admin(AdminError::new("x")).to_string(), "x");
+        assert_eq!(
+            ProvisionError::Invalid(Invalid::BotNeedsGroup).to_string(),
+            "a bot needs at least one group"
+        );
+    }
+}

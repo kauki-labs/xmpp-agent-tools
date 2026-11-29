@@ -282,4 +282,9 @@ mod tests {
             "{jid:?}"
         );
     }
+
+    #[test]
+    fn the_longest_ttl_should_be_one_day() {
+        assert_eq!(MAX_TTL, 86_400);
+    }
 }

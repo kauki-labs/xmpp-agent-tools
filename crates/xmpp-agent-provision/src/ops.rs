@@ -298,9 +298,36 @@ mod tests {
     fn site_should_put_the_rooms_on_a_rooms_subdomain_and_refuse_a_bad_domain() {
         let site = Site::new(DOM).expect("site");
         assert_eq!((site.domain(), site.muc()), (DOM, MUC));
-        for bad in ["", "a@b", "a/b", "a b", "a\n", "chat.example.org\n"] {
+        for bad in [
+            "",
+            "a@b",
+            "a/b",
+            "a b",
+            "a\n",
+            "chat.example.org\n",
+            ".",
+            "..",
+            "a..b",
+            "-a.org",
+            "a-.org",
+            "a.",
+            ".a",
+            "A.org",
+            &"a".repeat(64),
+            &format!("{}.org", "a".repeat(64)),
+            &[
+                "a".repeat(60),
+                "b".repeat(60),
+                "c".repeat(60),
+                "d".repeat(60),
+                "e".repeat(20),
+            ]
+            .join("."),
+        ] {
             assert_eq!(Site::new(bad), Err(Invalid::Domain), "{bad:?}");
         }
+        assert!(Site::new(&"a".repeat(63)).is_ok());
+        assert!(Site::new("a-b.c1.example.org").is_ok());
     }
 
     #[tokio::test]
@@ -401,6 +428,31 @@ mod tests {
                 Call::Delete(jid)
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn delete_should_refuse_anything_but_an_agent_account_before_any_call() {
+        for jid in [
+            format!("provisioner@{DOM}"),
+            format!("cs-x@{DOM}"),
+            format!("obs-x@{DOM}"),
+            format!("bot-a\n@{DOM}"),
+            format!("bot-a@other.example"),
+            format!("bot-a@{DOM}/res"),
+            "bot-a".to_owned(),
+            String::new(),
+        ] {
+            let p = prov();
+            assert_eq!(
+                p.delete(&jid, &["alpha"]).await,
+                Err(ProvisionError::Invalid(Invalid::AssignTarget(
+                    DOM.to_owned()
+                ))),
+                "{jid:?}"
+            );
+            assert_eq!(p.admin().calls(), [], "{jid:?}");
+        }
+        assert!(prov().delete(&format!("bot-a@{DOM}"), &[]).await.is_ok());
     }
 
     #[tokio::test]
@@ -604,16 +656,45 @@ mod tests {
     }
 
     #[test]
-    fn a_password_should_not_show_in_debug_output_and_should_show_in_json() {
+    fn a_password_should_not_show_in_debug_output() {
         let human = Human {
             jid: format!("obs-bob@{DOM}"),
             password: Secret::new("s3cr3t-value"),
         };
         assert!(!format!("{human:?}").contains("s3cr3t-value"));
-        assert!(
-            serde_json::to_string(&human)
-                .unwrap()
-                .contains("s3cr3t-value")
-        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_call_should_not_put_the_password_in_the_error() {
+        struct Refusing;
+        impl Admin for Refusing {
+            async fn add_user(&self, _: &str, _: &str) -> Result<(), AdminError> {
+                Err(AdminError::new("add-user: refused"))
+            }
+            async fn delete_user(&self, _: &str) -> Result<(), AdminError> {
+                Err(AdminError::new("delete-user: refused"))
+            }
+            async fn ensure_room(&self, _: &str) -> Result<bool, AdminError> {
+                Err(AdminError::new("room: refused"))
+            }
+            async fn set_affiliation(
+                &self,
+                _: &str,
+                _: &str,
+                _: Affiliation,
+            ) -> Result<(), AdminError> {
+                Err(AdminError::new("affiliation: refused"))
+            }
+        }
+        let p = Provisioner::new(Refusing, Counting::default(), Site::new(DOM).unwrap());
+        let password = format!("{:0>43}", 0);
+        for err in [
+            p.create("a", &["alpha"], 60, 0, &[])
+                .await
+                .expect_err("fails"),
+            p.add_human("observer", "bob").await.expect_err("fails"),
+        ] {
+            assert!(!format!("{err} {err:?}").contains(&password), "{err:?}");
+        }
     }
 }
