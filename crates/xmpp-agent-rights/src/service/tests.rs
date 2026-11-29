@@ -663,3 +663,15 @@ async fn backend_error_should_say_that_a_backend_failed_when_it_is_printed() {
         "a backend failed"
     );
 }
+
+#[test]
+fn config_error_should_say_which_setting_is_wrong_when_it_is_printed() {
+    assert_eq!(
+        ConfigError::ControlRoom.to_string(),
+        "the control room is not a bare JID of an org_ room"
+    );
+    assert_eq!(
+        ConfigError::Domain.to_string(),
+        "the domain is not a host name"
+    );
+}
