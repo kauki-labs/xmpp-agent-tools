@@ -16,7 +16,7 @@ and assigning rooms that only higher entities receive.
 | `xmpp-agent` | the session loop (DM mode): a human on XMPP and one agent over ACP | built, tested, run against a throwaway Prosody (opt-in test); never run with a real model |
 | `xmpp_agent_mcp` | directory and guide tools | planned |
 | `xmpp-agent-rooms` | room tools behind a capability gate, as a CLI and an MCP server | built, tested |
-| `xmpp-agent-provision` | account and room provisioning on Prosody: the operations over an `Admin` trait, with a fake | API built, tested; the XMPP admin client and the CLI are planned |
+| `xmpp-agent-provision` | account and room provisioning on Prosody: the operations over an `Admin` trait, the real XMPP admin client and the `xmpp-agent-provision` binary | built, tested against a throwaway Prosody |
 
 ## Develop
 
