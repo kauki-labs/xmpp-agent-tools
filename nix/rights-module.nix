@@ -107,5 +107,45 @@ in
     // lib.optionalAttrs (cfg.xmppHost != null) { xmpp_host = cfg.xmppHost; };
   };
 
-  config = lib.mkIf cfg.enable { };
+  config = lib.mkIf cfg.enable {
+    systemd.services.xmpp-agent-rights = {
+      description = "xmpp-agent-rights, the rights service";
+      wantedBy = [ "multi-user.target" ];
+      wants = [ "network-online.target" ];
+      after = [ "network-online.target" ];
+      # %d is the credentials directory: systemd copies each file there with mode 0400, owned by the service user.
+      environment.XMPP_ADMIN_PASSWORD_FILE = "%d/admin-password";
+      serviceConfig = {
+        ExecStart = "${lib.getExe cfg.package} --config ${
+          (pkgs.formats.toml { }).generate "xmpp-agent-rights.toml" cfg.settings
+        }";
+        LoadCredential = [
+          "cert:${cfg.certificateFile}"
+          "key:${cfg.privateKeyFile}"
+          "tokens:${cfg.tokensFile}"
+          "admin-password:${cfg.adminPasswordFile}"
+        ];
+        Restart = "on-failure";
+        RestartSec = "5s";
+        DynamicUser = true;
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        PrivateTmp = true;
+        PrivateDevices = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        RestrictAddressFamilies = [
+          "AF_INET"
+          "AF_INET6"
+        ];
+        RestrictNamespaces = true;
+        LockPersonality = true;
+        MemoryDenyWriteExecute = true;
+        SystemCallArchitectures = "native";
+        CapabilityBoundingSet = "";
+      };
+    };
+  };
 }
