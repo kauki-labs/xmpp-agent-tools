@@ -466,7 +466,7 @@ mod tests {
             format!("cs-x@{DOM}"),
             format!("obs-x@{DOM}"),
             format!("bot-a\n@{DOM}"),
-            format!("bot-a@other.example"),
+            "bot-a@other.example".to_owned(),
             format!("bot-a@{DOM}/res"),
             "bot-a".to_owned(),
             String::new(),
