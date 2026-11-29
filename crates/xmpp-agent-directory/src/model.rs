@@ -115,12 +115,22 @@ impl Directory {
     }
 
     /// Every entry, or only those of one kind.
-    pub fn list(&self, _kind: Option<Kind>) -> Vec<&Entry> {
-        Vec::new()
+    pub fn list(&self, kind: Option<Kind>) -> Vec<&Entry> {
+        self.entries
+            .iter()
+            .filter(|entry| kind.is_none_or(|k| entry.kind == k))
+            .collect()
     }
 
-    /// The entries whose JID equals `jid`, ignoring case.
-    pub fn whois(&self, _jid: &str) -> Vec<&Entry> {
-        Vec::new()
+    /// The entries whose JID equals `jid`. Case is ignored except in the nickname of an occupant, which is case-sensitive.
+    pub fn whois(&self, jid: &str) -> Vec<&Entry> {
+        let wanted = match jid.split_once('/') {
+            Some((bare, nick)) => format!("{}/{nick}", bare.to_ascii_lowercase()),
+            None => jid.to_ascii_lowercase(),
+        };
+        self.entries
+            .iter()
+            .filter(|entry| entry.jid == wanted)
+            .collect()
     }
 }

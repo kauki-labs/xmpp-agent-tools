@@ -68,7 +68,11 @@ fn merge_should_list_a_joined_room_from_live_alone() {
 
 #[test]
 fn merge_should_add_a_room_only_the_document_names_as_not_joined() {
-    let documents = [doc(Kind::Room, "hidden@rooms.example.org", Some("the hidden room"))];
+    let documents = [doc(
+        Kind::Room,
+        "hidden@rooms.example.org",
+        Some("the hidden room"),
+    )];
     let directory = merge(&Live::default(), &documents);
     let entry = find(&directory, Kind::Room, "hidden@rooms.example.org");
     assert!(!entry.joined);
@@ -230,10 +234,17 @@ fn list_should_order_by_kind_then_jid_and_filter_by_kind() {
             room("zeta@rooms.example.org", vec![member("n", None, true)]),
             room("alpha@rooms.example.org", vec![]),
         ],
-        roster: vec![contact("b@chat.example.org", true), contact("a@chat.example.org", true)],
+        roster: vec![
+            contact("b@chat.example.org", true),
+            contact("a@chat.example.org", true),
+        ],
     };
     let directory = merge(&live, &[]);
-    let order: Vec<&str> = directory.list(None).iter().map(|e| e.jid.as_str()).collect();
+    let order: Vec<&str> = directory
+        .list(None)
+        .iter()
+        .map(|e| e.jid.as_str())
+        .collect();
     assert_eq!(
         order,
         [
