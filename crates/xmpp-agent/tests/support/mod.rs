@@ -160,6 +160,7 @@ pub fn settings() -> Settings {
         approval_timeout: Duration::from_secs(600),
         agent_start_timeout: Duration::from_secs(60),
         log_path: None::<PathBuf>,
+        live_snapshot: None::<PathBuf>,
         mode: PermissionMode::Default,
         control_room: None,
         capabilities: Vec::new(),

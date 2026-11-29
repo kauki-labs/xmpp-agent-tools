@@ -150,6 +150,39 @@ pub fn room_created(p: &Presence) -> bool {
         .any(|u| u.status.contains(&Status::RoomHasBeenCreated))
 }
 
+/// The roster request (RFC 6121): an iq get of `jabber:iq:roster`.
+pub fn roster_get(id: &str) -> Iq {
+    Iq::Get {
+        from: None,
+        to: None,
+        id: id.to_string(),
+        payload: xmpp_parsers::minidom::Element::bare("query", "jabber:iq:roster"),
+    }
+}
+
+/// The bare JIDs of a roster result, casefolded, without the entries the server marks for removal and without any entry that is
+/// not a JID. An answer that is not a roster result is an error.
+pub fn parse_roster(iq: &Iq) -> Result<Vec<String>, Error> {
+    let not_a_roster = || Error::Server("the answer is not a roster".into());
+    let Iq::Result {
+        payload: Some(payload),
+        ..
+    } = iq
+    else {
+        return Err(not_a_roster());
+    };
+    if !payload.is("query", "jabber:iq:roster") {
+        return Err(not_a_roster());
+    }
+    // item by item: one entry that is not a JID must not hide the others
+    Ok(payload
+        .children()
+        .filter(|item| item.name() == "item" && item.attr("subscription") != Some("remove"))
+        .filter_map(|item| item.attr("jid")?.parse::<Jid>().ok())
+        .map(|jid| jid.to_bare().to_string())
+        .collect())
+}
+
 pub fn initial_presence() -> Presence {
     Presence::available()
 }
@@ -364,6 +397,7 @@ impl Parser {
         let Some(from) = &p.from else {
             return Vec::new();
         };
+        let mut real_jid = None;
         // only a room we joined vouches for its occupants' real JIDs: anyone else could claim one
         if let Some(nick) = from.resource()
             && self.nicks.contains_key(&from.to_bare().to_string())
@@ -375,19 +409,26 @@ impl Parser {
                 .filter_map(|el| MucUser::try_from(el.clone()).ok())
                 .flat_map(|u| u.items)
                 .find_map(|i| i.jid);
-            match (available, real) {
+            // the full JID stays in the table, as `Groupchat` has always shown it; the presence shows the bare one
+            let full = match (available, real) {
                 (true, Some(real)) => {
                     self.occupants.insert(key, real.to_string());
+                    Some(real.to_string())
                 }
-                (false, _) => {
-                    self.occupants.remove(&key);
+                (true, None) => self.occupants.get(&key).cloned(),
+                (false, real) => {
+                    let known = self.occupants.remove(&key);
+                    real.map(|r| r.to_string()).or(known)
                 }
-                _ => {}
-            }
+            };
+            real_jid = full
+                .and_then(|f| f.parse::<Jid>().ok())
+                .map(|j| j.to_bare().to_string());
         }
         vec![Event::Presence {
             from: from.to_string(),
             available,
+            real_jid,
         }]
     }
 
@@ -684,7 +725,8 @@ mod tests {
             seen,
             vec![Event::Presence {
                 from: "room@rooms.example.org/bob".into(),
-                available: true
+                available: true,
+                real_jid: Some("bob@example.org".into())
             }]
         );
         let got = p.handle(&message("<message xmlns='jabber:client' from='room@rooms.example.org/bob' id='g1' type='groupchat'><body>yo</body></message>"));
@@ -736,7 +778,8 @@ mod tests {
             gone,
             vec![Event::Presence {
                 from: "room@rooms.example.org/bob".into(),
-                available: false
+                available: false,
+                real_jid: Some("bob@example.org".into())
             }]
         );
         let got = p.handle(&message("<message xmlns='jabber:client' from='room@rooms.example.org/bob' type='groupchat'><body>x</body></message>"));
@@ -816,7 +859,8 @@ mod tests {
             on,
             vec![Event::Presence {
                 from: "bob@example.org/phone".into(),
-                available: true
+                available: true,
+                real_jid: None
             }]
         );
         let off = p.handle(&presence(
@@ -826,7 +870,8 @@ mod tests {
             off,
             vec![Event::Presence {
                 from: "bob@example.org/phone".into(),
-                available: false
+                available: false,
+                real_jid: None
             }]
         );
     }
@@ -1014,5 +1059,113 @@ mod tests {
         assert_eq!(reply.attr("id"), Some("x1"));
         let result = iq("<iq xmlns='jabber:client' type='result' id='r1'/>");
         assert!(iq_reply(&result).is_none());
+    }
+
+    #[test]
+    fn roster_get_should_be_an_iq_get_of_the_roster_namespace_with_the_given_id() {
+        let Iq::Get {
+            id, payload, to, ..
+        } = roster_get("r1")
+        else {
+            panic!("not a get");
+        };
+        assert_eq!(id, "r1");
+        assert!(payload.is("query", "jabber:iq:roster"));
+        assert_eq!(payload.children().count(), 0);
+        assert!(to.is_none());
+    }
+
+    #[test]
+    fn parse_roster_should_return_the_bare_jids_casefolded_and_skip_removed_and_bad_items() {
+        let reply = iq(
+            "<iq xmlns='jabber:client' type='result' id='r1'><query xmlns='jabber:iq:roster'>\
+             <item jid='Ann@Chat.Example.Org' subscription='both'/>\
+             <item jid='bob@chat.example.org' subscription='to'/>\
+             <item jid='gone@chat.example.org' subscription='remove'/>\
+             <item jid='bad jid@chat.example.org' subscription='both'/>\
+             <item jid='cy@chat.example.org/phone' subscription='both'/>\
+             </query></iq>",
+        );
+        assert_eq!(
+            parse_roster(&reply).unwrap(),
+            [
+                "ann@chat.example.org",
+                "bob@chat.example.org",
+                "cy@chat.example.org"
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_roster_should_take_an_empty_roster_and_refuse_anything_else() {
+        let empty = iq(
+            "<iq xmlns='jabber:client' type='result' id='r1'><query xmlns='jabber:iq:roster'/></iq>",
+        );
+        assert_eq!(parse_roster(&empty).unwrap(), Vec::<String>::new());
+        let bare_result = iq("<iq xmlns='jabber:client' type='result' id='r1'/>");
+        assert!(parse_roster(&bare_result).is_err());
+        let other = iq(
+            "<iq xmlns='jabber:client' type='result' id='r1'><query xmlns='jabber:iq:version'/></iq>",
+        );
+        assert!(parse_roster(&other).is_err());
+        let set = iq(
+            "<iq xmlns='jabber:client' type='set' id='r1'><query xmlns='jabber:iq:roster'><item jid='a@b.example'/></query></iq>",
+        );
+        assert!(parse_roster(&set).is_err());
+    }
+
+    #[test]
+    fn a_presence_in_a_joined_room_should_carry_the_real_jid_bare_and_casefolded() {
+        let mut p = Parser::new();
+        p.set_nick(ROOM, "bot");
+        let seen = p.handle(&presence("<presence xmlns='jabber:client' from='room@rooms.example.org/bob'><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='member' role='participant' jid='Bob@Example.Org/phone'/></x></presence>"));
+        assert_eq!(
+            seen,
+            vec![Event::Presence {
+                from: "room@rooms.example.org/bob".into(),
+                available: true,
+                real_jid: Some("bob@example.org".into())
+            }]
+        );
+    }
+
+    #[test]
+    fn a_presence_that_hides_the_real_jid_or_comes_from_a_contact_carries_none() {
+        let mut p = Parser::new();
+        p.set_nick(ROOM, "bot");
+        let hidden = p.handle(&presence("<presence xmlns='jabber:client' from='room@rooms.example.org/eve'><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='member' role='participant'/></x></presence>"));
+        assert!(matches!(
+            &hidden[..],
+            [Event::Presence { real_jid: None, .. }]
+        ));
+        let contact = p.handle(&presence(
+            "<presence xmlns='jabber:client' from='ann@chat.example.org/phone'/>",
+        ));
+        assert!(matches!(
+            &contact[..],
+            [Event::Presence { real_jid: None, .. }]
+        ));
+        // a room we did not join cannot vouch for a real JID
+        let stranger = p.handle(&presence("<presence xmlns='jabber:client' from='other@rooms.example.org/bob'><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='member' role='participant' jid='bob@example.org/phone'/></x></presence>"));
+        assert!(matches!(
+            &stranger[..],
+            [Event::Presence { real_jid: None, .. }]
+        ));
+    }
+
+    #[test]
+    fn an_occupant_who_leaves_should_be_reported_with_the_real_jid_we_knew() {
+        let mut p = Parser::new();
+        p.set_nick(ROOM, "bot");
+        p.handle(&presence("<presence xmlns='jabber:client' from='room@rooms.example.org/bob'><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='member' role='participant' jid='bob@example.org/phone'/></x></presence>"));
+        let gone = p.handle(&presence("<presence xmlns='jabber:client' from='room@rooms.example.org/bob' type='unavailable'><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='member' role='none'/></x></presence>"));
+        assert_eq!(
+            gone,
+            vec![Event::Presence {
+                from: "room@rooms.example.org/bob".into(),
+                available: false,
+                real_jid: Some("bob@example.org".into())
+            }]
+        );
     }
 }

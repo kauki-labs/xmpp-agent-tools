@@ -52,8 +52,39 @@ Version 2 is a new file format. This crate reads version 1 only and refuses the 
 
 ## Serving it
 
-`xmpp-agent mcp --directory FILE` loads the file and serves three read-only MCP tools on stdio: `directory_list` (optional `kind`:
-`room`, `account` or `occupant`), `directory_whois` (`jid`) and `guide` (the built-in text, then `More guidance: <guide>` when the
-document has one). The tool list is fixed and holds no room-creation tool; those are in `xmpp-agent-rooms`. A bad document stops the
-start with exit code 2 and one line on stderr; stdout carries the protocol only. Until live discovery is wired in, every entry comes
-from the document: rooms show as `not joined` and accounts as `unknown`.
+`xmpp-agent mcp --directory FILE [--snapshot FILE]` loads the file and serves three read-only MCP tools on stdio: `directory_list`
+(optional `kind`: `room`, `account` or `occupant`), `directory_whois` (`jid`) and `guide` (the built-in text, then
+`More guidance: <guide>` when the document has one). The tool list is fixed and holds no room-creation tool; those are in
+`xmpp-agent-rooms`. A bad document stops the start with exit code 2 and one line on stderr; stdout carries the protocol only.
+
+Without `--snapshot` every entry comes from the document: rooms show as `not joined` and accounts as `unknown`.
+
+## Live snapshot
+
+With `live_snapshot` set (file key, or `XAT_LIVE_SNAPSHOT`), the logged-in `xmpp-agent` reads its roster, follows presence and writes
+what it sees to that file: on every change, and every 30 seconds so that a reader can tell a quiet writer from a dead one. The
+MCP process reads the file again on every call and merges it over the document: live data wins for presence and for `joined`.
+
+The file is JSON, replaced atomically (written to a new file next to it, then renamed), mode `0600`:
+
+```json
+{
+  "version": 1,
+  "at": 1760000000,
+  "rooms": [{ "jid": "ops@rooms.chat.example.org", "members": [{ "nick": "ann", "real_jid": "ann@chat.example.org", "online": true }] }],
+  "roster": [{ "jid": "bot-a1@chat.example.org", "online": true }]
+}
+```
+
+`real_jid` is there only when the room showed it; a member without one is listed as `room@host/nick` and never under a real JID.
+The reader refuses, and then uses the document alone, a file that:
+
+- is not a regular file, is a symbolic link, or can be read or written by group or other;
+- is over 1 MiB, is not JSON of schema version 1, has an unknown field or one bad JID (nothing is partly loaded);
+- is older than 120 seconds or more than 60 seconds in the future (`at` is seconds since 1970).
+
+Each answer then ends with `note: no live data: <reason>`; the reason names the problem and never a value from the file.
+No network port is involved: the two processes share a file, and its mode keeps other users out.
+
+`xmpp-agent` joins no room today (it works in direct messages), so the snapshot lists the roster and the presence of its
+contacts. Rooms and occupants appear once the client joins rooms. Prosody rooms the agent has not joined come from the document.

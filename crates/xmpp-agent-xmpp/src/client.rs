@@ -271,6 +271,12 @@ impl XmppClient {
             .await
     }
 
+    /// The bare JIDs on our roster (RFC 6121), casefolded.
+    pub async fn roster(&self) -> Result<Vec<String>, Error> {
+        let reply = self.iq(stanza::roster_get(&next_id()?)).await?;
+        stanza::parse_roster(&reply)
+    }
+
     /// Send an iq of type get or set and return the result. An error answer is [`Error::Server`]. Only the entity the iq was
     /// addressed to (its `to`, or our own account without one) may answer.
     pub async fn iq(&self, iq: Iq) -> Result<Iq, Error> {
