@@ -99,7 +99,7 @@ mod room_names {
     #[case("0")]
     #[case("organization")]
     #[case("orgx")]
-    #[case("________________________________")]
+    #[case("0_________________________________"[..32])]
     fn room_name_should_be_accepted_when_it_matches_the_pattern(#[case] input: &str) {
         assert_eq!(
             RoomName::parse(input).map(|n| n.as_str().to_owned()),
@@ -118,6 +118,10 @@ mod room_names {
     #[case("lab@muc.example.org")]
     #[case("lab\u{e9}")]
     #[case("ORG_lab")]
+    #[case("_")]
+    #[case("_x")]
+    #[case("_lab")]
+    #[case("________________________________")]
     #[case("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
     fn room_name_should_be_refused_when_it_does_not_match_the_pattern(#[case] input: &str) {
         assert_eq!(RoomName::parse(input), Err(ValidationError::RoomName));
