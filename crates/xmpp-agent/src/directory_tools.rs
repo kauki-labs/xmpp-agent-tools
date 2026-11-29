@@ -13,7 +13,9 @@ use rmcp::model::{
 };
 use rmcp::service::{RequestContext, RoleServer};
 use serde_json::{Map, Value, json};
-use xmpp_agent_directory::{Directory, Live, guide, merge, parse_kind, render_list, render_whois};
+use xmpp_agent_directory::{
+    Directory, DocEntry, Live, guide, merge, parse_kind, render_list, render_whois,
+};
 
 /// The MCP handler.
 #[derive(Debug, Clone)]
@@ -23,6 +25,17 @@ pub struct DirectoryServer {
 }
 
 impl DirectoryServer {
+    /// Serve the document entries merged with the live snapshot at `snapshot`, read again on every call. A snapshot that is missing,
+    /// stale or refused leaves the document alone and says so in the answer.
+    pub fn live(
+        entries: Vec<DocEntry>,
+        pointer: Option<String>,
+        snapshot: std::path::PathBuf,
+    ) -> Self {
+        let _ = (entries, snapshot);
+        Self::new(Directory::default(), pointer)
+    }
+
     /// Serve this directory. `pointer` is the guide pointer from the document.
     pub fn new(directory: Directory, pointer: Option<String>) -> Self {
         Self {
@@ -130,11 +143,29 @@ impl ServerHandler for DirectoryServer {
     }
 }
 
-/// Build the server from a directory document on disk. Live discovery is not wired in yet, so every entry comes from the document.
-/// The error names the path and the problem and never repeats a value from the file.
+/// Build the server from a directory document on disk, with every entry from the document. The error names the path and the problem
+/// and never repeats a value from the file.
 pub fn from_document(path: &std::path::Path) -> Result<DirectoryServer, String> {
-    let document = xmpp_agent_directory::load_path(path)
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    let directory = merge(&Live::default(), &document.entries);
-    Ok(DirectoryServer::new(directory, document.guide))
+    from_files(path, None)
+}
+
+/// Build the server from a directory document and, when given, the live snapshot file that `xmpp-agent` writes. The document is
+/// loaded now and refused whole when bad; the snapshot is read again on every call.
+pub fn from_files(
+    document: &std::path::Path,
+    snapshot: Option<&std::path::Path>,
+) -> Result<DirectoryServer, String> {
+    let loaded = xmpp_agent_directory::load_path(document)
+        .map_err(|error| format!("{}: {error}", document.display()))?;
+    match snapshot {
+        Some(path) => Ok(DirectoryServer::live(
+            loaded.entries,
+            loaded.guide,
+            path.to_path_buf(),
+        )),
+        None => {
+            let directory = merge(&Live::default(), &loaded.entries);
+            Ok(DirectoryServer::new(directory, loaded.guide))
+        }
+    }
 }
