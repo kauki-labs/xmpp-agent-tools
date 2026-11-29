@@ -151,3 +151,55 @@ fn check_config_should_exit_two_when_the_working_directory_does_not_exist() {
     assert_eq!(out.status.code(), Some(2));
     assert!(text(&out.stderr).contains("cwd"), "{}", text(&out.stderr));
 }
+
+#[test]
+fn check_config_should_accept_the_launch_keys() {
+    let body = format!(
+        "{GOOD}mode = \"plan\"\ncontrol_room = \"org_ops@rooms.chat.example.org\"\ncapabilities = [\"directory\"]\n[directory]\ndocument = \"/etc/xat/directory.json\"\n"
+    );
+    let path = write_config("launch-good", &body);
+    let out = run(
+        &["--config", path.to_str().expect("utf8"), "--check-config"],
+        &[("XAT_PASSWORD", "pw-launch-1")],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+}
+
+#[test]
+fn check_config_should_exit_two_for_a_bad_launch_value_from_the_file_or_the_environment() {
+    for (name, extra, env) in [
+        (
+            "mode-file",
+            "mode = \"bypassPermissions\"\n",
+            ("XAT_PASSWORD", "pw-launch-2"),
+        ),
+        (
+            "room-file",
+            "control_room = \"ops@rooms.chat.example.org\"\n",
+            ("XAT_PASSWORD", "pw-launch-2"),
+        ),
+        (
+            "cap-file",
+            "capabilities = [\"shell\"]\n",
+            ("XAT_PASSWORD", "pw-launch-2"),
+        ),
+        (
+            "table-file",
+            "[directory]\ndocument = \"/d.json\"\nurl = \"https://example.org\"\n",
+            ("XAT_PASSWORD", "pw-launch-2"),
+        ),
+        ("mode-env", "", ("XAT_MODE", "auto")),
+    ] {
+        let path = write_config(name, &format!("{GOOD}{extra}"));
+        let mut vars = vec![("XAT_PASSWORD", "pw-launch-2")];
+        if env.0 == "XAT_MODE" {
+            vars.push(env);
+        }
+        let out = run(
+            &["--config", path.to_str().expect("utf8"), "--check-config"],
+            &vars,
+        );
+        assert_eq!(out.status.code(), Some(2), "{name}: {}", text(&out.stderr));
+        assert!(!text(&out.stderr).contains("pw-launch-2"), "{name}");
+    }
+}

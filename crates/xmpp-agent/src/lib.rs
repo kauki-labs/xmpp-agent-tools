@@ -8,6 +8,7 @@ pub mod chat;
 pub mod config;
 pub mod directory_tools;
 pub mod format;
+pub mod launch;
 pub mod log;
 pub mod session;
 pub mod split;

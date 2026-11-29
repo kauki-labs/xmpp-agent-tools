@@ -33,6 +33,15 @@ refused. The password comes from `XAT_PASSWORD`, or from the file named by `pass
 | `approval_timeout_secs` | `XAT_APPROVAL_TIMEOUT_SECS` | 600, from 1 to 86400 |
 | `agent_start_timeout_secs` | | 60, from 1 to 600: the time the agent has to open a session, at start and on `/new` |
 | `log_path` | `XAT_LOG_PATH` | no log |
+| `mode` | `XAT_MODE` | `default`. One of `default`, `acceptEdits`, `plan`; `bypassPermissions` and `auto` are refused because the approvals cannot gate them. Carried in the settings: the session does not set it yet |
+| `control_room` (bare `org_` room JID, same rule as the rights service) | `XAT_CONTROL_ROOM` | none. Validated and carried; nothing reads it yet |
+| `capabilities` (list of `rooms`, `directory`) | `XAT_CAPABILITIES` (comma or space separated, the variable `xmpp-agent-rooms` reads too) | none. An unknown name is refused. Each one adds an MCP server to the agent's session (see below) |
+| `[directory]` `document` | `XAT_DIRECTORY_DOCUMENT` | none; required by the `directory` capability |
+| `[rooms]` `config` | `XAT_ROOMS_CONFIG` | none; required by the `rooms` capability |
+
+Unknown keys are refused at every level, `[directory]` and `[rooms]` included. `--check-config` validates all of them and exits 2 when one is bad.
+
+**MCP servers.** `xmpp_agent::launch::mcp_servers` turns the capabilities into the entries of an ACP `session/new` `mcpServers`: `directory` runs this binary as `xmpp-agent mcp --directory <document>`; `rooms` runs `xmpp-agent-rooms --config <config> --capabilities rooms mcp`, so the rights URL and token stay in the rooms config file. No entry has an environment, and none carries a secret. The function exists and is tested; the ACP crate does not pass `mcpServers` to `session/new` yet (issue to follow), so a session does not start them.
 
 ## Behaviour
 

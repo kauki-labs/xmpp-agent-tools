@@ -28,6 +28,36 @@ pub const DEFAULT_SERVER_PORT: u16 = 5223;
 /// Value of `CLAUDE_CODE_ENTRYPOINT` for the agent process when the file sets none.
 pub const DEFAULT_ENTRYPOINT: &str = "sandy";
 
+/// The permission mode the agent session starts in, the values of `/mode` that a launch config may name. `bypassPermissions` and
+/// `auto` are refused: the approvals cannot gate them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PermissionMode {
+    #[default]
+    Default,
+    AcceptEdits,
+    Plan,
+}
+
+impl PermissionMode {
+    /// The name the harness knows.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::AcceptEdits => "acceptEdits",
+            Self::Plan => "plan",
+        }
+    }
+}
+
+/// What the agent may be given besides the chat: each capability adds one MCP server to its session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capability {
+    /// Create rooms and assign members, through the rights service (`xmpp-agent-rooms`).
+    Rooms,
+    /// Read the directory of rooms and accounts (`xmpp-agent mcp --directory`).
+    Directory,
+}
+
 /// A secret. `Debug` never shows it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secret(String);
@@ -69,6 +99,16 @@ pub struct Env {
     pub approval_timeout_secs: Option<String>,
     /// `XAT_LOG_PATH`.
     pub log_path: Option<String>,
+    /// `XAT_MODE`.
+    pub mode: Option<String>,
+    /// `XAT_CONTROL_ROOM`.
+    pub control_room: Option<String>,
+    /// `XAT_CAPABILITIES`: names separated by commas or whitespace.
+    pub capabilities: Option<String>,
+    /// `XAT_DIRECTORY_DOCUMENT`.
+    pub directory_document: Option<String>,
+    /// `XAT_ROOMS_CONFIG`.
+    pub rooms_config: Option<String>,
 }
 
 /// Why the settings are unusable. No variant holds a secret.
@@ -129,6 +169,16 @@ pub struct Settings {
     pub agent_start_timeout: Duration,
     /// Where the operational JSONL log goes; `None` writes none.
     pub log_path: Option<PathBuf>,
+    /// The permission mode a session starts in.
+    pub mode: PermissionMode,
+    /// The bare JID of the control room, an `org_` room. Carried and validated; nothing reads it yet.
+    pub control_room: Option<String>,
+    /// What the agent is given besides the chat.
+    pub capabilities: Vec<Capability>,
+    /// The directory document, for the `directory` capability.
+    pub directory_document: Option<PathBuf>,
+    /// The config file of `xmpp-agent-rooms`, for the `rooms` capability.
+    pub rooms_config: Option<PathBuf>,
 }
 
 /// The keys of the config file. Unknown keys are an error, so a password written into the file is refused, not ignored.
@@ -148,6 +198,25 @@ struct FileSettings {
     approval_timeout_secs: Option<u64>,
     agent_start_timeout_secs: Option<u64>,
     log_path: Option<String>,
+    mode: Option<String>,
+    control_room: Option<String>,
+    capabilities: Option<Vec<String>>,
+    directory: Option<DirectoryFile>,
+    rooms: Option<RoomsFile>,
+}
+
+/// The `[directory]` table. Unknown keys are an error here too.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectoryFile {
+    document: Option<String>,
+}
+
+/// The `[rooms]` table: the rooms server reads its own settings, here is only where its config file is.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoomsFile {
+    config: Option<String>,
 }
 
 /// The agent command when the file names none.
@@ -189,6 +258,38 @@ fn bare_jid(field: &'static str, jid: &str) -> Result<String, ConfigError> {
             Ok(jid.to_lowercase())
         }
         _ => Err(invalid(field, "must be a bare JID: <local>@<domain>")),
+    }
+}
+
+/// A bare `org_` room JID: the rule of the rights service for its control room, so that both sides accept the same value.
+fn control_room(room: &str) -> Result<String, ConfigError> {
+    let bad = || {
+        invalid(
+            "control_room",
+            "must be a bare org room JID: org_<name>@<host>",
+        )
+    };
+    let (local, host) = room.split_once('@').ok_or_else(bad)?;
+    let local_ok = local.starts_with("org_")
+        && local.len() <= 32
+        && local
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'));
+    let host_ok = !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+        });
+    if local_ok && host_ok {
+        Ok(room.to_owned())
+    } else {
+        Err(bad())
     }
 }
 
@@ -304,6 +405,64 @@ impl Settings {
             return Err(invalid("agent_command", "must not be empty"));
         }
 
+        let mode = match set(&env.mode)
+            .or_else(|| raw.mode.clone())
+            .filter(|m| !m.is_empty())
+        {
+            None => PermissionMode::default(),
+            Some(name) => match name.as_str() {
+                "default" => PermissionMode::Default,
+                "acceptEdits" => PermissionMode::AcceptEdits,
+                "plan" => PermissionMode::Plan,
+                // bypassPermissions and auto cannot be gated by the approvals, so they are not on the list
+                _ => return Err(invalid("mode", "must be one of default, acceptEdits, plan")),
+            },
+        };
+
+        let control_room = match set(&env.control_room).or_else(|| raw.control_room.clone()) {
+            Some(room) => Some(control_room(&room)?),
+            None => None,
+        };
+
+        let names = match set(&env.capabilities) {
+            Some(list) => split_list(&list),
+            None => raw.capabilities.clone().unwrap_or_default(),
+        };
+        let mut capabilities: Vec<Capability> = Vec::new();
+        for name in &names {
+            let capability = match name.as_str() {
+                "rooms" => Capability::Rooms,
+                "directory" => Capability::Directory,
+                other => {
+                    return Err(invalid(
+                        "capabilities",
+                        &format!("unknown capability {other:?}; known: rooms, directory"),
+                    ));
+                }
+            };
+            if !capabilities.contains(&capability) {
+                capabilities.push(capability);
+            }
+        }
+        let directory_document = set(&env.directory_document)
+            .or_else(|| raw.directory.as_ref().and_then(|d| d.document.clone()))
+            .map(PathBuf::from);
+        let rooms_config = set(&env.rooms_config)
+            .or_else(|| raw.rooms.as_ref().and_then(|r| r.config.clone()))
+            .map(PathBuf::from);
+        if capabilities.contains(&Capability::Directory) && directory_document.is_none() {
+            return Err(invalid(
+                "directory.document",
+                "the directory capability needs the path of the directory document",
+            ));
+        }
+        if capabilities.contains(&Capability::Rooms) && rooms_config.is_none() {
+            return Err(invalid(
+                "rooms.config",
+                "the rooms capability needs the path of the rooms config file",
+            ));
+        }
+
         Ok(Self {
             jid,
             password: Secret::new(password),
@@ -327,6 +486,11 @@ impl Settings {
             log_path: set(&env.log_path)
                 .or_else(|| raw.log_path.clone())
                 .map(PathBuf::from),
+            mode,
+            control_room,
+            capabilities,
+            directory_document,
+            rooms_config,
         })
     }
 
@@ -826,5 +990,248 @@ log_path = "/var/log/xat.jsonl"
                 .env
                 .contains(&("CLAUDE_CODE_ENTRYPOINT".to_owned(), "sandy".to_owned()))
         );
+    }
+
+    // ---- the launch config: mode, control room, capabilities, directory, rooms ----
+
+    const LAUNCH: &str = r#"
+mode = "acceptEdits"
+control_room = "org_ops@rooms.chat.example.org"
+capabilities = ["rooms", "directory"]
+
+[directory]
+document = "/etc/xat/directory.json"
+
+[rooms]
+config = "/etc/xat/rooms.toml"
+"#;
+
+    fn with(extra: &str) -> String {
+        format!("{MINIMAL}{extra}")
+    }
+
+    #[test]
+    fn load_should_default_the_launch_settings_when_the_file_names_none() {
+        let s = load(MINIMAL, &Env::default()).expect("loads");
+        assert_eq!(s.mode, PermissionMode::Default);
+        assert_eq!(s.control_room, None);
+        assert!(s.capabilities.is_empty());
+        assert_eq!(s.directory_document, None);
+        assert_eq!(s.rooms_config, None);
+    }
+
+    #[test]
+    fn a_permission_mode_should_name_itself_as_the_harness_does_and_every_name_should_load() {
+        for (name, mode) in [
+            ("default", PermissionMode::Default),
+            ("acceptEdits", PermissionMode::AcceptEdits),
+            ("plan", PermissionMode::Plan),
+        ] {
+            assert_eq!(mode.as_str(), name);
+            let s = load(&with(&format!("mode = \"{name}\"\n")), &Env::default()).expect("loads");
+            assert_eq!(s.mode, mode, "{name}");
+        }
+    }
+
+    #[test]
+    fn load_should_read_every_launch_key_when_the_file_sets_them() {
+        let s = load(&with(LAUNCH), &Env::default()).expect("loads");
+        assert_eq!(s.mode, PermissionMode::AcceptEdits);
+        assert_eq!(
+            s.control_room.as_deref(),
+            Some("org_ops@rooms.chat.example.org")
+        );
+        assert_eq!(s.capabilities, [Capability::Rooms, Capability::Directory]);
+        assert_eq!(
+            s.directory_document,
+            Some(PathBuf::from("/etc/xat/directory.json"))
+        );
+        assert_eq!(s.rooms_config, Some(PathBuf::from("/etc/xat/rooms.toml")));
+    }
+
+    #[test]
+    fn load_should_prefer_the_environment_for_every_launch_key() {
+        let env = Env {
+            mode: Some("plan".to_owned()),
+            control_room: Some("org_lab@rooms.chat.example.org".to_owned()),
+            capabilities: Some("directory".to_owned()),
+            directory_document: Some("/env/directory.json".to_owned()),
+            rooms_config: Some("/env/rooms.toml".to_owned()),
+            ..Env::default()
+        };
+        let s = load(&with(LAUNCH), &env).expect("loads");
+        assert_eq!(s.mode, PermissionMode::Plan);
+        assert_eq!(
+            s.control_room.as_deref(),
+            Some("org_lab@rooms.chat.example.org")
+        );
+        assert_eq!(s.capabilities, [Capability::Directory]);
+        assert_eq!(
+            s.directory_document,
+            Some(PathBuf::from("/env/directory.json"))
+        );
+        assert_eq!(s.rooms_config, Some(PathBuf::from("/env/rooms.toml")));
+    }
+
+    #[test]
+    fn load_should_work_from_the_environment_alone_for_the_launch_keys() {
+        let env = Env {
+            jid: Some("agent@chat.example.org".to_owned()),
+            password: Some("pw".to_owned()),
+            allowed: Some("alice@chat.example.org".to_owned()),
+            mode: Some("plan".to_owned()),
+            capabilities: Some("rooms, directory".to_owned()),
+            directory_document: Some("/d.json".to_owned()),
+            rooms_config: Some("/r.toml".to_owned()),
+            ..Env::default()
+        };
+        let s = Settings::load(None, &env, &reader("")).expect("loads");
+        assert_eq!(s.mode, PermissionMode::Plan);
+        assert_eq!(s.capabilities, [Capability::Rooms, Capability::Directory]);
+    }
+
+    #[rstest]
+    #[case("bypassPermissions")]
+    #[case("auto")]
+    #[case("dontAsk")]
+    #[case("Plan")]
+    #[case("")]
+    #[case("plan ")]
+    fn load_should_refuse_a_mode_outside_the_closed_set(#[case] mode: &str) {
+        let error = load(&with(&format!("mode = \"{mode}\"\n")), &Env::default());
+        if mode.is_empty() {
+            // an empty value counts as unset, like the other settings
+            assert!(error.is_ok());
+        } else {
+            assert!(
+                matches!(error, Err(ConfigError::Invalid { field: "mode", .. })),
+                "{mode:?}: {error:?}"
+            );
+        }
+    }
+
+    #[rstest]
+    #[case("ops@rooms.chat.example.org")]
+    #[case("org_ops")]
+    #[case("org_ops@")]
+    #[case("org_ops@rooms.chat.example.org/res")]
+    #[case("ORG_ops@rooms.chat.example.org")]
+    #[case("org_ops@rooms chat.example.org")]
+    #[case("org_ops@a@b")]
+    #[case("org_ops-x@rooms.chat.example.org")]
+    #[case("org_aaaaaaaaaaaaaaaaaaaaaaaaaaaaa@rooms.chat.example.org")]
+    fn load_should_refuse_a_control_room_that_is_not_a_bare_org_room(#[case] room: &str) {
+        let error = load(
+            &with(&format!("control_room = \"{room}\"\n")),
+            &Env::default(),
+        );
+        assert!(
+            matches!(
+                error,
+                Err(ConfigError::Invalid {
+                    field: "control_room",
+                    ..
+                })
+            ),
+            "{room:?}: {error:?}"
+        );
+    }
+
+    #[test]
+    fn load_should_accept_a_control_room_of_32_characters() {
+        let local = format!("org_{}", "a".repeat(28));
+        assert_eq!(local.len(), 32);
+        let s = load(
+            &with(&format!(
+                "control_room = \"{local}@rooms.chat.example.org\"\n"
+            )),
+            &Env::default(),
+        )
+        .expect("loads");
+        assert!(s.control_room.is_some());
+    }
+
+    #[test]
+    fn load_should_refuse_an_unknown_capability_and_name_it() {
+        let error = load(
+            &with("capabilities = [\"rooms\", \"shell\"]\n"),
+            &Env::default(),
+        );
+        match error {
+            Err(ConfigError::Invalid {
+                field: "capabilities",
+                reason,
+            }) => assert!(reason.contains("shell"), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+        let env = Env {
+            capabilities: Some("rooms,files".to_owned()),
+            ..Env::default()
+        };
+        assert!(matches!(
+            load(MINIMAL, &env),
+            Err(ConfigError::Invalid {
+                field: "capabilities",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn load_should_keep_each_capability_once_and_in_order() {
+        let file = with(&format!(
+            "capabilities = [\"directory\", \"rooms\", \"directory\"]\n{}",
+            "[directory]\ndocument = \"/d.json\"\n[rooms]\nconfig = \"/r.toml\"\n"
+        ));
+        let s = load(&file, &Env::default()).expect("loads");
+        assert_eq!(s.capabilities, [Capability::Directory, Capability::Rooms]);
+    }
+
+    #[test]
+    fn load_should_refuse_a_capability_without_what_it_needs() {
+        let error = load(&with("capabilities = [\"directory\"]\n"), &Env::default());
+        assert!(
+            matches!(
+                error,
+                Err(ConfigError::Invalid {
+                    field: "directory.document",
+                    ..
+                })
+            ),
+            "{error:?}"
+        );
+        let error = load(&with("capabilities = [\"rooms\"]\n"), &Env::default());
+        assert!(
+            matches!(
+                error,
+                Err(ConfigError::Invalid {
+                    field: "rooms.config",
+                    ..
+                })
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn load_should_refuse_an_unknown_key_inside_the_directory_and_rooms_tables() {
+        for extra in [
+            "[directory]\ndocument = \"/d.json\"\nurl = \"https://example.org/d.json\"\n",
+            "[rooms]\nconfig = \"/r.toml\"\ntoken = \"tok-not-allowed\"\n",
+            "[nope]\nx = 1\n",
+        ] {
+            let error = load(&with(extra), &Env::default());
+            assert!(
+                matches!(error, Err(ConfigError::Parse(_))),
+                "{extra}: {error:?}"
+            );
+            assert!(!error.unwrap_err().to_string().contains("tok-not-allowed"));
+        }
+    }
+
+    #[test]
+    fn load_should_not_echo_a_launch_value_when_the_file_has_a_wrong_type() {
+        let error = load(&with("mode = 12345678\n"), &Env::default()).unwrap_err();
+        assert!(!error.to_string().contains("12345678"), "{error}");
     }
 }
