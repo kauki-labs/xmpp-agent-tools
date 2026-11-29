@@ -62,6 +62,11 @@ fn read_env() -> Env {
         capabilities: var("XAT_CAPABILITIES"),
         directory_document: var("XAT_DIRECTORY_DOCUMENT"),
         rooms_config: var("XAT_ROOMS_CONFIG"),
+        chat: var("XAT_CHAT"),
+        join_rooms: var("XAT_JOIN_ROOMS"),
+        room_nick: var("XAT_ROOM_NICK"),
+        room_rate_limit: var("XAT_ROOM_RATE_LIMIT"),
+        agent_turn_cap: var("XAT_AGENT_TURN_CAP"),
     }
 }
 
