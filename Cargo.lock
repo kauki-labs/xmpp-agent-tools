@@ -3016,6 +3016,7 @@ name = "xmpp-agent"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "rmcp",
  "rstest",
  "serde",
  "serde_json",
@@ -3026,6 +3027,7 @@ dependencies = [
  "xmpp-agent-approvals",
  "xmpp-agent-client",
  "xmpp-agent-common",
+ "xmpp-agent-directory",
  "xmpp-agent-xmpp",
 ]
 
