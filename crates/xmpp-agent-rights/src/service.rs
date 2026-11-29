@@ -44,6 +44,8 @@ pub struct Response {
     pub status: u16,
     /// The JSON body.
     pub body: String,
+    /// Whether the response carries `WWW-Authenticate: Bearer`, as every `401` must.
+    pub www_authenticate: bool,
 }
 
 /// What a caller holds in a room, as Prosody reports it.
@@ -381,7 +383,11 @@ struct Done {
 impl Done {
     fn ok(body: String) -> Self {
         Self {
-            response: Response { status: 200, body },
+            response: Response {
+                status: 200,
+                body,
+                www_authenticate: false,
+            },
             target: None,
             detail: None,
         }
@@ -428,6 +434,7 @@ fn failure(status: u16, text: &str) -> Response {
     Response {
         status,
         body: json!({"error": text}).to_string(),
+        www_authenticate: false,
     }
 }
 

@@ -3,7 +3,7 @@
 //! layer, the identity component and the provisioner plug in later without a change to the rules.
 //!
 //! The contract is `docs/rights-service-api.md`. Rules, in the order they apply:
-//! 1. An unknown route is `404` and a wrong method `405`.
+//! 1. A path outside `/v1/` is `404`.
 //! 2. No bearer token, a malformed one, or one the [`TokenVerifier`] does not know is `401`.
 //! 3. The caller must be `admin` or `owner` in the control room, asked of [`Affiliations`]. Anything else, and any failure to ask, is
 //!    `403` or `503`: the service fails closed. A stranger learns nothing about validation, so this comes before it.
@@ -14,13 +14,17 @@
 //! text reaches a log or a response.
 
 mod fakes;
+mod http;
 mod service;
+mod token;
 mod validate;
 
 pub use fakes::{FakeAffiliations, FakeAudit, FakeBackend, FakeVerifier};
+pub use http::{Limits, TlsError, local_addr, respond, serve, tls_acceptor};
 pub use service::{
     Affiliations, AuditEntry, AuditLog, BackendError, BackendErrorKind, BoxFuture, ConfigError,
     Created, Request, Response, RoomAffiliation, RoomBackend, Service, ServiceConfig,
     TokenVerifier,
 };
+pub use token::{StaticTokenVerifier, constant_time_eq};
 pub use validate::{AgentJid, Assignable, RoomName};

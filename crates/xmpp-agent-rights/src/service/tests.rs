@@ -675,3 +675,61 @@ fn config_error_should_say_which_setting_is_wrong_when_it_is_printed() {
         "the domain is not a host name"
     );
 }
+
+#[tokio::test]
+async fn service_should_answer_401_first_when_a_path_under_v1_has_no_valid_token() {
+    let cases = [
+        ("GET", "/v1/rooms"),
+        ("POST", "/v1/nope"),
+        ("POST", "/v1/rooms/plans/members/extra"),
+        ("DELETE", "/v1/"),
+        ("POST", "/v1/rooms/"),
+    ];
+    for (method, path) in cases {
+        let rig = rig();
+        let request = Request {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            authorization: None,
+            body: String::new(),
+        };
+        let response = rig.service.handle(&request).await;
+        assert_eq!(response.status, 401, "{method} {path}");
+        assert!(response.www_authenticate, "{method} {path}");
+    }
+}
+
+#[tokio::test]
+async fn service_should_answer_404_when_the_path_is_outside_v1() {
+    for path in ["/", "/health", "/v2/rooms", "/v1", "/v1x/rooms", "/rooms"] {
+        let rig = rig();
+        let mut request = create(SECRET, "plans");
+        request.path = path.to_owned();
+        let response = rig.service.handle(&request).await;
+        assert_eq!(response.status, 404, "{path}");
+        assert!(!response.www_authenticate, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn service_should_answer_403_before_404_when_a_stranger_asks_for_a_route_that_does_not_exist()
+{
+    let rig = rig();
+    let mut request = create("member-token", "plans");
+    request.path = "/v1/nope".to_owned();
+    assert_eq!(rig.service.handle(&request).await.status, 403);
+    let mut request = create("member-token", "plans");
+    request.method = "GET".to_owned();
+    assert_eq!(rig.service.handle(&request).await.status, 403);
+}
+
+#[tokio::test]
+async fn service_should_mark_only_a_401_with_www_authenticate() {
+    let rig = rig();
+    let unauthorized = rig.service.handle(&create("nope", "plans")).await;
+    let forbidden = rig.service.handle(&create("member-token", "plans")).await;
+    let invalid = rig.service.handle(&create(SECRET, "Bad")).await;
+    let allowed = rig.service.handle(&create(SECRET, "plans")).await;
+    let marks = [&unauthorized, &forbidden, &invalid, &allowed].map(|r| r.www_authenticate);
+    assert_eq!(marks, [true, false, false, false]);
+}
