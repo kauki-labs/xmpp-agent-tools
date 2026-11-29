@@ -19,10 +19,10 @@ getrandom.workspace = true
 clap = { workspace = true, features = ["env"] }
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 xmpp-agent-xmpp = { path = "../xmpp-agent-xmpp" }
 xmpp-parsers.workspace = true
 
 [dev-dependencies]
 rstest.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "process"] }

@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
 
-use crate::admin::Admin;
-use crate::error::ProvisionError;
-use crate::names::OrgMembers;
-use crate::ops::Provisioner;
+use crate::admin::{Admin, Affiliation};
+use crate::error::{Invalid, ProvisionError};
+use crate::names::{OrgMembers, assign_target, org_members, room_jid};
+use crate::ops::{Provisioner, Site};
 use crate::secrets::{Secret, Secrets};
 
 /// Per-run XMPP accounts and rooms on Prosody.
@@ -100,33 +100,172 @@ impl Command {
 
 /// Run one command. The answer is the JSON line to print, if the command prints one.
 pub async fn run<A: Admin, S: Secrets>(
-    _command: &Command,
-    _prov: &Provisioner<A, S>,
-    _org: &OrgMembers,
-    _now: u64,
-    _domain: &str,
-    _port: u16,
+    command: &Command,
+    prov: &Provisioner<A, S>,
+    org: &OrgMembers,
+    now: u64,
+    domain: &str,
+    port: u16,
 ) -> Result<Option<String>, ProvisionError> {
-    Ok(None)
+    let endpoint = |mut v: serde_json::Value| {
+        v["host"] = domain.into();
+        v["port"] = port.into();
+        v
+    };
+    let line = |v: serde_json::Value| Some(v.to_string());
+    match command {
+        Command::Create { id, groups, ttl } => {
+            // a negative ttl is out of range: 0 is refused the same way
+            let ttl = u64::try_from(*ttl).unwrap_or(0);
+            let c = prov.create(id, &strs(groups), ttl, now, org).await?;
+            Ok(line(endpoint(serde_json::json!({
+                "jid": c.jid,
+                "password": c.password.expose(),
+                "expires_at": c.expires_at,
+                "rooms": c.rooms,
+            }))))
+        }
+        Command::AddHuman { group, user } => {
+            let h = prov.add_human(group, user).await?;
+            Ok(line(endpoint(
+                serde_json::json!({"jid": h.jid, "password": h.password.expose()}),
+            )))
+        }
+        Command::AddBot { user, groups } => {
+            let b = prov.add_bot(user, &strs(groups), org).await?;
+            Ok(line(endpoint(serde_json::json!({
+                "jid": b.jid,
+                "password": b.password.expose(),
+                "rooms": b.rooms,
+            }))))
+        }
+        Command::Reconcile { groups } => {
+            prov.reconcile(&strs(groups), org).await?;
+            Ok(None)
+        }
+        Command::Delete { jid, groups } => {
+            prov.delete(jid, &strs(groups)).await?;
+            Ok(None)
+        }
+        Command::RoomCreate {
+            name,
+            allow_org_prefix,
+        } => {
+            let r = prov.room_create(name, *allow_org_prefix).await?;
+            Ok(line(
+                serde_json::json!({"room": r.room, "created": r.created}),
+            ))
+        }
+        Command::RoomAssign {
+            name,
+            jid,
+            affiliation,
+            allow_org_prefix,
+        } => {
+            let affiliation = match affiliation.as_str() {
+                "none" => Affiliation::None,
+                _ => Affiliation::Member,
+            };
+            prov.room_assign(name, jid, affiliation, *allow_org_prefix)
+                .await?;
+            Ok(None)
+        }
+    }
 }
 
-/// The exit code of a failed command.
-pub fn exit_code(_command: &Command, _error: &ProvisionError) -> u8 {
-    1
+fn strs(v: &[String]) -> Vec<&str> {
+    v.iter().map(String::as_str).collect()
+}
+
+/// The arguments of `room-create` and `room-assign`, checked before the password is read or anything connects: the Python refused them
+/// in its argument parser, with exit code 2. Other commands pass.
+pub fn precheck(command: &Command, site: &Site) -> Result<(), Invalid> {
+    match command {
+        Command::RoomCreate {
+            name,
+            allow_org_prefix,
+        } => room_jid(name, site.muc(), *allow_org_prefix).map(|_| ()),
+        Command::RoomAssign {
+            name,
+            jid,
+            allow_org_prefix,
+            ..
+        } => {
+            room_jid(name, site.muc(), *allow_org_prefix)?;
+            assign_target(site.domain(), jid).map(|_| ())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The exit code of a failed command: 2 for a bad `room-create` or `room-assign` argument (the Python rejected those in its argument
+/// parser), 1 for everything else.
+pub fn exit_code(command: &Command, error: &ProvisionError) -> u8 {
+    let room = matches!(
+        command,
+        Command::RoomCreate { .. } | Command::RoomAssign { .. }
+    );
+    if room && matches!(error, ProvisionError::Invalid(_)) {
+        2
+    } else {
+        1
+    }
 }
 
 /// The org members from the text of the org groups file.
-pub fn load_org(_json: &str, _domain: &str) -> Result<OrgMembers, String> {
-    Err("not implemented".into())
+pub fn load_org(json: &str, domain: &str) -> Result<OrgMembers, String> {
+    let bad = |why: &str| format!("org groups file: {why}");
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| bad(&format!("not JSON ({e})")))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| bad("expected an object of group names to lists of names"))?;
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (group, names) in object {
+        let names = names
+            .as_array()
+            .ok_or_else(|| bad("every group needs a list of names"))?
+            .iter()
+            .map(|n| n.as_str().ok_or_else(|| bad("a name must be a string")))
+            .collect::<Result<Vec<_>, _>>()?;
+        groups.push((group, names));
+    }
+    let groups: Vec<(&str, &[&str])> = groups.iter().map(|(g, n)| (*g, n.as_slice())).collect();
+    org_members(&groups, domain).map_err(|e| bad(&e.to_string()))
 }
+
+const PASSWORD: &str = "XMPP_ADMIN_PASSWORD";
+const PASSWORD_FILE: &str = "XMPP_ADMIN_PASSWORD_FILE";
 
 /// The admin password from the environment or a file. `var` reads an environment variable and `read` a file; the error names the
 /// variable, never a value.
 pub fn admin_password(
-    _var: impl Fn(&str) -> Option<String>,
-    _read: impl Fn(&Path) -> std::io::Result<String>,
+    var: impl Fn(&str) -> Option<String>,
+    read: impl Fn(&Path) -> std::io::Result<String>,
 ) -> Result<Secret, String> {
-    Err("not implemented".into())
+    let secret = |text: String, source: &str| {
+        if text.is_empty() {
+            Err(format!("{source} is empty"))
+        } else {
+            Ok(Secret::new(text))
+        }
+    };
+    match (var(PASSWORD), var(PASSWORD_FILE)) {
+        (Some(_), Some(_)) => Err(format!("set only one of {PASSWORD} and {PASSWORD_FILE}")),
+        (Some(text), None) => secret(text, PASSWORD),
+        (None, Some(path)) => {
+            let text = read(Path::new(&path)).map_err(|e| {
+                format!(
+                    "cannot read the file named by {PASSWORD_FILE} ({})",
+                    e.kind()
+                )
+            })?;
+            let text = text.strip_suffix('\n').unwrap_or(&text);
+            let text = text.strip_suffix('\r').unwrap_or(text);
+            secret(text.to_string(), PASSWORD_FILE)
+        }
+        (None, None) => Err(format!("set {PASSWORD} or {PASSWORD_FILE}")),
+    }
 }
 
 #[cfg(test)]
@@ -134,7 +273,6 @@ mod tests {
     use super::*;
     use crate::admin::Affiliation;
     use crate::fake::{Call, FakeAdmin};
-    use crate::names::org_members;
     use crate::ops::Site;
     use crate::secrets::Secret;
 
@@ -358,6 +496,31 @@ mod tests {
         let c = command(&["room-assign", "plans", "cs-ann@chat.example.org"]);
         assert!(run(&c, &p, &org, 0, DOM, 5223).await.is_err());
         assert!(p.admin().calls().is_empty());
+    }
+
+    // ---- the check before the login ----
+
+    #[test]
+    fn precheck_should_refuse_a_bad_room_command_and_pass_everything_else() {
+        let site = Site::new(DOM).unwrap();
+        for bad in [
+            &["room-create", "Bad Name"][..],
+            &["room-create", "org_x"],
+            &["room-assign", "Bad Name", "bot-a@chat.example.org"],
+            &["room-assign", "plans", "cs-ann@chat.example.org"],
+            &["room-assign", "plans", "bot-a@other.example"],
+        ] {
+            assert!(precheck(&command(bad), &site).is_err(), "{bad:?}");
+        }
+        for good in [
+            &["room-create", "plans"][..],
+            &["room-create", "org_x", "--allow-org-prefix"],
+            &["room-assign", "plans", "bot-a@chat.example.org"],
+            &["create", "--id", "A!"],
+            &["delete", "--jid", "cs-ann@chat.example.org"],
+        ] {
+            assert!(precheck(&command(good), &site).is_ok(), "{good:?}");
+        }
     }
 
     // ---- exit codes ----
