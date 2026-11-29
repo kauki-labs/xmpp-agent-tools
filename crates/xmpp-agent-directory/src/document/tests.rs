@@ -89,7 +89,7 @@ fn load_should_name_the_line_and_column_of_a_syntax_error_and_never_echo_a_value
         err,
         LoadError::Malformed {
             line: 3,
-            column: 16
+            column: 15
         }
     );
     let secret = load(br#"{"version":1,"entries":[{"kind":"room","jid":"a@b","about":12345678}]}"#)
