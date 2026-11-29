@@ -332,7 +332,9 @@ impl Settings {
             log_path: set(&env.log_path)
                 .or_else(|| raw.log_path.clone())
                 .map(PathBuf::from),
-            live_snapshot: None,
+            live_snapshot: set(&env.live_snapshot)
+                .or_else(|| raw.live_snapshot.clone())
+                .map(PathBuf::from),
         })
     }
 
