@@ -959,4 +959,32 @@ mod offline {
     ) {
         assert_eq!(check_slot_url(url).is_ok(), accepted, "{url}");
     }
+
+    #[tokio::test]
+    async fn leave_room_should_ask_the_actor_to_leave_with_the_bare_room_and_the_nick() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let client = XmppClient { tx };
+        let call =
+            tokio::spawn(async move { client.leave_room("Room@Rooms.Example.org", "bot").await });
+        let Some(Cmd::Leave(room, nick, reply)) =
+            timeout(Duration::from_secs(2), rx.recv()).await.unwrap()
+        else {
+            panic!("no leave command was sent");
+        };
+        assert_eq!((room.as_str(), nick.as_str()), (ROOM, "bot"));
+        reply.send(Ok(())).unwrap();
+        call.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn leaving_a_room_should_drop_it_from_the_rooms_joined_again_after_a_reconnect() {
+        let (mut actor, _events) = offline();
+        actor.rooms.insert(ROOM.into(), "bot".into());
+        let (tx, rx) = oneshot::channel();
+        actor
+            .command(Cmd::Leave(ROOM.into(), "bot".into(), tx))
+            .await;
+        assert!(actor.rooms.is_empty());
+        rx.await.unwrap().unwrap();
+    }
 }
