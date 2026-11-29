@@ -86,15 +86,14 @@ impl Tx<'_> {
         let failed = out.code != Some(0);
         self.lines.push(format!("$ {}", args.join(" ")));
         self.lines.push(format!("  exit {:?}", out.code));
-        // stderr is not compared word for word (a Python traceback is not a Rust error line): a failure must say something
-        self.lines.push(format!(
-            "  stderr {}",
-            if failed == out.stderr.trim().is_empty() {
-                "UNEXPECTED"
-            } else {
-                "as expected"
-            }
-        ));
+        // stderr is not compared word for word (a Python traceback is not a Rust error line): a failure must say something. On
+        // success it is not compared at all: the oracle's Python may print deprecation warnings there (the CI Python does).
+        let verdict = match (failed, out.stderr.trim().is_empty()) {
+            (true, true) => "EMPTY ON FAILURE",
+            (true, false) => "says something",
+            (false, _) => "not compared on success",
+        };
+        self.lines.push(format!("  stderr {verdict}"));
         if out.stdout.trim().is_empty() {
             self.lines.push("  stdout (none)".into());
             return None;
