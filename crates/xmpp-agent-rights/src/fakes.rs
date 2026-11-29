@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use crate::service::{
-    Affiliations, AuditEntry, AuditLog, BackendError, Created, Provisioner, RoomAffiliation,
-    TokenVerifier,
+    Affiliations, AuditEntry, AuditLog, BackendError, BackendErrorKind, BoxFuture, Created,
+    RoomAffiliation, RoomBackend, TokenVerifier,
 };
 use crate::validate::{AgentJid, Assignable, RoomName};
 
@@ -24,16 +24,27 @@ impl FakeVerifier {
 }
 
 impl TokenVerifier for FakeVerifier {
-    fn verify(&self, token: &str) -> Option<String> {
-        self.tokens.get(token).cloned()
+    fn verify<'a>(&'a self, token: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move { self.tokens.get(token).cloned() })
     }
 }
 
 /// An affiliation table, or a failing one.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct FakeAffiliations {
     table: HashMap<(String, String), RoomAffiliation>,
     failing: bool,
+    kind: BackendErrorKind,
+}
+
+impl Default for FakeAffiliations {
+    fn default() -> Self {
+        Self {
+            table: HashMap::new(),
+            failing: false,
+            kind: BackendErrorKind::Other,
+        }
+    }
 }
 
 impl FakeAffiliations {
@@ -45,46 +56,66 @@ impl FakeAffiliations {
     }
 
     /// Make every question fail.
-    pub fn failing(mut self) -> Self {
+    pub fn failing(self) -> Self {
+        self.failing_with(BackendErrorKind::Other)
+    }
+
+    /// Make every call fail with the given kind.
+    pub fn failing_with(mut self, kind: BackendErrorKind) -> Self {
         self.failing = true;
+        self.kind = kind;
         self
     }
 }
 
 impl Affiliations for FakeAffiliations {
-    fn affiliation(&self, room: &str, jid: &str) -> Result<RoomAffiliation, BackendError> {
-        match self.failing {
-            true => Err(BackendError),
-            false => Ok(self
-                .table
-                .get(&(room.to_owned(), jid.to_owned()))
-                .copied()
-                .unwrap_or(RoomAffiliation::None)),
-        }
+    fn affiliation<'a>(
+        &'a self,
+        room: &'a str,
+        jid: &'a str,
+    ) -> BoxFuture<'a, Result<RoomAffiliation, BackendError>> {
+        Box::pin(async move {
+            match self.failing {
+                true => Err(BackendError::new(self.kind)),
+                false => Ok(self
+                    .table
+                    .get(&(room.to_owned(), jid.to_owned()))
+                    .copied()
+                    .unwrap_or(RoomAffiliation::None)),
+            }
+        })
     }
 }
 
 /// A provisioner that records what it was asked and can be made to fail.
 #[derive(Debug)]
-pub struct FakeProvisioner {
+pub struct FakeBackend {
     calls: Mutex<Vec<String>>,
     failing: bool,
+    kind: BackendErrorKind,
     muc_host: String,
 }
 
-impl FakeProvisioner {
+impl FakeBackend {
     /// A provisioner that creates rooms on `muc_host`.
     pub fn new(muc_host: &str) -> Self {
         Self {
             calls: Mutex::new(Vec::new()),
             failing: false,
+            kind: BackendErrorKind::Other,
             muc_host: muc_host.to_owned(),
         }
     }
 
     /// Make every call fail.
-    pub fn failing(mut self) -> Self {
+    pub fn failing(self) -> Self {
+        self.failing_with(BackendErrorKind::Other)
+    }
+
+    /// Make every call fail with the given kind.
+    pub fn failing_with(mut self, kind: BackendErrorKind) -> Self {
         self.failing = true;
+        self.kind = kind;
         self
     }
 
@@ -94,36 +125,43 @@ impl FakeProvisioner {
     }
 }
 
-impl Provisioner for FakeProvisioner {
-    fn create_room(&self, name: &RoomName) -> Result<Created, BackendError> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(format!("create {}", name.as_str()));
-        match self.failing {
-            true => Err(BackendError),
-            false => Ok(Created {
-                room: format!("{}@{}", name.as_str(), self.muc_host),
-                created: true,
-            }),
-        }
+impl RoomBackend for FakeBackend {
+    fn create_room<'a>(
+        &'a self,
+        name: &'a RoomName,
+    ) -> BoxFuture<'a, Result<Created, BackendError>> {
+        Box::pin(async move {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("create {}", name.as_str()));
+            match self.failing {
+                true => Err(BackendError::new(self.kind)),
+                false => Ok(Created {
+                    room: format!("{}@{}", name.as_str(), self.muc_host),
+                    created: true,
+                }),
+            }
+        })
     }
 
-    fn set_affiliation(
-        &self,
-        room: &RoomName,
-        jid: &AgentJid,
+    fn set_affiliation<'a>(
+        &'a self,
+        room: &'a RoomName,
+        jid: &'a AgentJid,
         affiliation: Assignable,
-    ) -> Result<(), BackendError> {
-        self.calls.lock().unwrap().push(format!(
-            "assign {} {} {affiliation:?}",
-            room.as_str(),
-            jid.as_str()
-        ));
-        match self.failing {
-            true => Err(BackendError),
-            false => Ok(()),
-        }
+    ) -> BoxFuture<'a, Result<(), BackendError>> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push(format!(
+                "assign {} {} {affiliation:?}",
+                room.as_str(),
+                jid.as_str()
+            ));
+            match self.failing {
+                true => Err(BackendError::new(self.kind)),
+                false => Ok(()),
+            }
+        })
     }
 }
 

@@ -17,9 +17,10 @@ mod fakes;
 mod service;
 mod validate;
 
-pub use fakes::{FakeAffiliations, FakeAudit, FakeProvisioner, FakeVerifier};
+pub use fakes::{FakeAffiliations, FakeAudit, FakeBackend, FakeVerifier};
 pub use service::{
-    Affiliations, AuditEntry, AuditLog, BackendError, Created, Provisioner, Request, Response,
-    RoomAffiliation, Service, ServiceConfig, TokenVerifier,
+    Affiliations, AuditEntry, AuditLog, BackendError, BackendErrorKind, BoxFuture, ConfigError,
+    Created, Request, Response, RoomAffiliation, RoomBackend, Service, ServiceConfig,
+    TokenVerifier,
 };
 pub use validate::{AgentJid, Assignable, RoomName};
