@@ -44,6 +44,8 @@ pub struct Response {
     pub status: u16,
     /// The JSON body.
     pub body: String,
+    /// Whether the response carries `WWW-Authenticate: Bearer`, as every `401` must.
+    pub www_authenticate: bool,
 }
 
 /// What a caller holds in a room, as Prosody reports it.
@@ -259,22 +261,28 @@ impl Service {
     }
 
     async fn route(&self, request: &Request) -> (&'static str, Option<String>, Done) {
-        let segments: Vec<&str> = request.path.split('/').collect();
-        let (operation, room) = match segments.as_slice() {
-            ["", "v1", "rooms"] => ("room_create", None),
-            ["", "v1", "rooms", room, "members"] => ("room_assign", Some(*room)),
-            _ => return ("unknown", None, Done::refused(404, "not found")),
-        };
-        if request.method != "POST" {
-            return (operation, None, Done::refused(405, "method not allowed"));
+        if !request.path.starts_with("/v1/") {
+            return ("unknown", None, Done::refused(404, "not found"));
         }
+        // Under /v1/ the token comes first for every path, so no route can be probed without one.
+        let segments: Vec<&str> = request.path.split('/').collect();
+        let route = match segments.as_slice() {
+            ["", "v1", "rooms"] => Some(("room_create", None)),
+            ["", "v1", "rooms", room, "members"] => Some(("room_assign", Some(*room))),
+            _ => None,
+        };
+        let operation = route.map_or("unknown", |(operation, _)| operation);
         let Some(caller) = self.verifier_caller(request).await else {
-            return (operation, None, Done::refused(401, "unauthorized"));
+            return (operation, None, Done::unauthorized());
         };
         let done = match self.is_allowed(&caller).await {
-            Ok(true) => match room {
-                None => self.create(operation, &caller, &request.body).await,
-                Some(room) => self.assign(operation, &caller, room, &request.body).await,
+            Ok(true) => match route {
+                None => Done::refused(404, "not found"),
+                Some(_) if request.method != "POST" => Done::refused(405, "method not allowed"),
+                Some((operation, None)) => self.create(operation, &caller, &request.body).await,
+                Some((operation, Some(room))) => {
+                    self.assign(operation, &caller, room, &request.body).await
+                }
             },
             Ok(false) => Done::refused(403, "forbidden"),
             Err(error) => Done {
@@ -381,7 +389,11 @@ struct Done {
 impl Done {
     fn ok(body: String) -> Self {
         Self {
-            response: Response { status: 200, body },
+            response: Response {
+                status: 200,
+                body,
+                www_authenticate: false,
+            },
             target: None,
             detail: None,
         }
@@ -393,6 +405,12 @@ impl Done {
             target: None,
             detail: None,
         }
+    }
+
+    fn unauthorized() -> Self {
+        let mut done = Self::refused(401, "unauthorized");
+        done.response.www_authenticate = true;
+        done
     }
 
     fn invalid(rule: &'static str, text: &str) -> Self {
@@ -428,6 +446,7 @@ fn failure(status: u16, text: &str) -> Response {
     Response {
         status,
         body: json!({"error": text}).to_string(),
+        www_authenticate: false,
     }
 }
 

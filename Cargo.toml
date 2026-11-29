@@ -23,6 +23,13 @@ clap = { version = "4", features = ["derive"] }
 rmcp = { version = "3.12", features = ["server", "transport-io"] }
 tiny_http = "0.12"
 libc = "0.2"
+hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = "0.1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls-pki-types = { version = "1", features = ["std"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 toml = "0.9"
 ureq = "3"
 rstest = { version = "0.29", default-features = false }
