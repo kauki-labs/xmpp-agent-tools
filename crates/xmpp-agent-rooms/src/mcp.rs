@@ -59,7 +59,7 @@ pub fn tool_list() -> Vec<Tool> {
         Tool::new(
             "room_create",
             "Create a chat room, or report that it exists.",
-            schema(&[("name", "Room name, [a-z0-9_]{1,32}")]),
+            schema(&[("name", "Room name, [a-z0-9][a-z0-9_]{0,31}")]),
         ),
         Tool::new(
             "room_assign",
