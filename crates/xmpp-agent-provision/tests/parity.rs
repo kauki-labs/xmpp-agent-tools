@@ -24,6 +24,24 @@ enum Side {
     Python,
 }
 
+/// A command line with the epoch of a sandbox account name replaced: `sbx-<id>-<epoch>@host` names the clock of its own run.
+fn without_epoch(line: &str) -> String {
+    line.split(' ')
+        .map(|word| match word.split_once('@') {
+            Some((local, host)) if local.starts_with("sbx-") => {
+                let (stem, epoch) = local.rsplit_once('-').unwrap_or((local, ""));
+                if !epoch.is_empty() && epoch.bytes().all(|b| b.is_ascii_digit()) {
+                    format!("{stem}-<epoch>@{host}")
+                } else {
+                    word.to_string()
+                }
+            }
+            _ => word.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn say(text: &str) {
     // straight to stderr: the harness captures `eprintln!` of a passing test
     let _ = writeln!(std::io::stderr(), "{text}");
@@ -84,7 +102,8 @@ impl Tx<'_> {
         let out = self.exec(args).await;
         self.last_stderr = out.stderr.clone();
         let failed = out.code != Some(0);
-        self.lines.push(format!("$ {}", args.join(" ")));
+        self.lines
+            .push(format!("$ {}", without_epoch(&args.join(" "))));
         self.lines.push(format!("  exit {:?}", out.code));
         // stderr is not compared word for word (a Python traceback is not a Rust error line): a failure must say something. On
         // success it is not compared at all: the oracle's Python may print deprecation warnings there (the CI Python does).
@@ -168,6 +187,127 @@ impl Tx<'_> {
             .await
             .is_ok()
     }
+}
+
+/// The edges of every limit, the paths that need `--allow-org-prefix` or an `sbx-` account, and what the server does with an account
+/// that exists already.
+async fn boundaries_and_more(tx: &mut Tx<'_>, human: &Value, sandbox: &Value) {
+    let id40 = "b".repeat(40);
+    let id41 = "b".repeat(41);
+    let name32 = "n".repeat(32);
+    let name33 = "n".repeat(33);
+    let group32 = format!("g{}", "r".repeat(31));
+    let group33 = format!("g{}", "r".repeat(32));
+
+    // ttl: 1 and 86400 pass, 86401 does not (0 and 90000 are in the refusals below)
+    tx.run(
+        &["create", "--id", "t1", "--group", "plans", "--ttl", "1"],
+        1,
+    )
+    .await;
+    tx.run(
+        &[
+            "create", "--id", "t86400", "--group", "plans", "--ttl", "86400",
+        ],
+        86400,
+    )
+    .await;
+    tx.run(
+        &[
+            "create", "--id", "t86401", "--group", "plans", "--ttl", "86401",
+        ],
+        0,
+    )
+    .await;
+    // the id: 40 characters pass, 41 do not
+    tx.run(
+        &["create", "--id", &id40, "--group", "plans", "--ttl", "60"],
+        60,
+    )
+    .await;
+    tx.run(
+        &["create", "--id", &id41, "--group", "plans", "--ttl", "60"],
+        0,
+    )
+    .await;
+    // a group: 32 characters pass (the room is made on demand), 33 do not
+    tx.run(
+        &[
+            "create", "--id", "grp32", "--group", &group32, "--ttl", "60",
+        ],
+        60,
+    )
+    .await;
+    tx.run(
+        &[
+            "create", "--id", "grp33", "--group", &group33, "--ttl", "60",
+        ],
+        0,
+    )
+    .await;
+    // a user name: 32 pass, 33 do not
+    tx.run(&["add-human", "--group", "observer", "--user", &name32], 0)
+        .await;
+    tx.run(&["add-human", "--group", "observer", "--user", &name33], 0)
+        .await;
+    tx.run(&["add-bot", "--user", &name32, "--group", "plans"], 0)
+        .await;
+    tx.run(&["add-bot", "--user", &name33, "--group", "plans"], 0)
+        .await;
+
+    // an account that exists already: both fail, and the first password still works
+    tx.run(&["add-human", "--group", "observer", "--user", "bob"], 0)
+        .await;
+    let still = tx.can_login(&human["jid"], &human["password"]).await;
+    tx.observe(
+        "the first password of an existing account still works",
+        still,
+    );
+    let y = tx
+        .must(&["add-bot", "--user", "y", "--group", "plans"], 0)
+        .await;
+    tx.run(&["add-bot", "--user", "y", "--group", "plans"], 0)
+        .await;
+    let still = tx.can_login(&y["jid"], &y["password"]).await;
+    tx.observe(
+        "the first bot password still works after a second add-bot",
+        still,
+    );
+
+    // the org prefix: a room, and a member of it, only with the flag
+    tx.run(&["room-create", "org_x", "--allow-org-prefix"], 0)
+        .await;
+    tx.run(&["room-create", "org_x", "--allow-org-prefix"], 0)
+        .await;
+    tx.run(&["room-assign", "org_x", "bot-y@localhost"], 0)
+        .await;
+    tx.run(
+        &[
+            "room-assign",
+            "org_x",
+            "bot-y@localhost",
+            "--allow-org-prefix",
+        ],
+        0,
+    )
+    .await;
+    let y_client = login(tx.c2s, "bot-y", y["password"].as_str().unwrap()).await;
+    if let Ok(c) = &y_client {
+        let joined = c.join_room("org_x@rooms.localhost", "y").await.is_ok();
+        tx.observe(
+            "a member of an org room, assigned with the flag, joins it",
+            joined,
+        );
+        let _ = c.leave_room("org_x@rooms.localhost", "y").await;
+    }
+
+    // a sandbox account: assigned to a room, then deleted
+    let sbx = sandbox["jid"].as_str().unwrap().to_string();
+    tx.run(&["room-assign", "plans", &sbx], 0).await;
+    tx.run(&["delete", "--jid", &sbx, "--group", "plans"], 0)
+        .await;
+    let gone = !tx.can_login(&sandbox["jid"], &sandbox["password"]).await;
+    tx.observe("the deleted sandbox account cannot log in", gone);
 }
 
 /// The same commands for both implementations, with what the server does after each.
@@ -271,6 +411,8 @@ async fn scenario(tx: &mut Tx<'_>) {
         .is_err();
     tx.observe("the deleted bot cannot log in", gone);
 
+    boundaries_and_more(tx, &human, &sandbox).await;
+
     // input both refuse, with the exit code each gives
     for args in [
         &["room-create", "Bad Name"][..],
@@ -364,4 +506,44 @@ fn the_rust_binary_and_the_python_provisioner_agree() {
         "PASS parity: {} lines of transcript are identical",
         rust.len()
     ));
+}
+
+/// The oracle is the only copy of the script's behaviour once infra drops it, so changing it must be deliberate: update this hash
+/// (`openssl dgst -sha256 -r crates/xmpp-agent-provision/tests/oracle/xmpp_provision.py`) in the same commit, and say why.
+const ORACLE_SHA256: &str = "6eb03b2ed097d826f6b68f52cf63897d0761c184a41c322551c02e8d513c8238";
+
+#[test]
+fn the_oracle_should_be_the_pinned_file() {
+    let out = std::process::Command::new("openssl")
+        .args(["dgst", "-sha256", "-r"])
+        .arg(Path::new(ORACLE_DIR).join("xmpp_provision.py"))
+        .output()
+        .expect("run openssl");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let shown = String::from_utf8_lossy(&out.stdout);
+    let hash = shown.split_whitespace().next().unwrap_or("");
+    assert_eq!(
+        hash, ORACLE_SHA256,
+        "the oracle changed: if that is deliberate, update ORACLE_SHA256 and say why in the commit"
+    );
+}
+
+#[test]
+fn without_epoch_should_replace_only_the_epoch_of_a_sandbox_account() {
+    assert_eq!(
+        without_epoch("delete --jid sbx-a1-1795976994@localhost --group plans"),
+        "delete --jid sbx-a1-<epoch>@localhost --group plans"
+    );
+    for same in [
+        "room-assign plans bot-x@localhost",
+        "delete --jid sbx-a1-x@localhost",
+        "create --id a1 --ttl 600",
+        "room-assign plans sbx-a1@localhost",
+    ] {
+        assert_eq!(without_epoch(same), same);
+    }
 }
