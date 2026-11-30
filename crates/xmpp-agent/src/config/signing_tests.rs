@@ -279,6 +279,66 @@ fn requiring_signed_approvals_needs_a_key_for_an_approver() {
     );
 }
 
+const CAROL: &str = "carol@chat.example.org";
+const DAVE: &str = "dave@chat.example.org";
+const BOT: &str = "bot-x@chat.example.org";
+
+/// Two humans may talk, two may approve; `extra` is the rest of the file (the requirement and the keys).
+fn two_and_two(extra: &str) -> String {
+    format!(
+        "jid = \"agent@chat.example.org\"\npassword_file = \"/run/secrets/xat\"\nallowed = [\"{ALICE}\", \"{DAVE}\", \"{BOT}\"]\napprovers = [\"{BOB}\", \"{CAROL}\"]\n\n[signing]\n{extra}"
+    )
+}
+
+fn message(result: Result<Settings, ConfigError>) -> String {
+    result.expect_err("refused").to_string()
+}
+
+#[test]
+fn requiring_signed_approvals_refuses_the_start_and_names_every_approver_without_a_key() {
+    let file = two_and_two(&format!(
+        "require_signed_approvals = true\n{}",
+        keys(&[(BOB, "/b.asc")])
+    ));
+    let shown = message(load(&file, &Env::default()));
+    assert!(shown.contains("signing.require_signed_approvals"), "{shown}");
+    assert!(shown.contains(CAROL) && !shown.contains(BOB), "{shown}");
+    let file = two_and_two(&format!(
+        "require_signed_approvals = true\n{}",
+        keys(&[(BOB, "/b.asc"), (CAROL, "/c.asc")])
+    ));
+    assert!(load(&file, &Env::default()).unwrap().signing.require_approvals);
+}
+
+#[test]
+fn requiring_signed_prompts_refuses_the_start_and_names_every_human_without_a_key() {
+    let file = two_and_two(&format!(
+        "require_signed_prompts = true\n{}",
+        keys(&[(ALICE, "/a.asc")])
+    ));
+    let shown = message(load(&file, &Env::default()));
+    assert!(shown.contains("signing.require_signed_prompts"), "{shown}");
+    assert!(shown.contains(DAVE) && !shown.contains(ALICE), "{shown}");
+    // the bot in `allowed` cannot sign and is not asked for a key
+    assert!(!shown.contains(BOT), "{shown}");
+    let file = two_and_two(&format!(
+        "require_signed_prompts = true\n{}",
+        keys(&[(ALICE, "/a.asc"), (DAVE, "/d.asc")])
+    ));
+    assert!(load(&file, &Env::default()).unwrap().signing.require_prompts);
+}
+
+#[test]
+fn a_requirement_set_in_the_environment_needs_the_same_keys() {
+    let env = Env {
+        require_signed_approvals: Some("true".to_owned()),
+        ..Env::default()
+    };
+    let file = two_and_two(&keys(&[(BOB, "/b.asc")]));
+    let shown = message(load(&file, &env));
+    assert!(shown.contains(CAROL), "{shown}");
+}
+
 #[test]
 fn an_unknown_key_in_the_signing_table_is_refused() {
     invalid_parse(&with_signing("require_everything = true\n"));
