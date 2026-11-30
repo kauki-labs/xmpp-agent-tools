@@ -32,7 +32,10 @@ let
             config._module.args.pkgs = pkgs;
           }
         )
-        (assert lib.assertMsg (module != null) "darwinModules.xmpp-agent is not exported"; module)
+        (
+          assert lib.assertMsg (module != null) "darwinModules.xmpp-agent is not exported";
+          module
+        )
         {
           services.xmpp-agent = {
             enable = true;
@@ -57,15 +60,17 @@ let
   messages = extra: builtins.toJSON (map (a: a.message) (failed extra));
 in
 {
-  agent-darwin-module = pkgs.runCommand "xmpp-agent-darwin-module" { nativeBuildInputs = [ pkgs.jq ]; } ''
-    echo '${describe { }}' > agent.json
-    jq -e '.ProgramArguments | length == 3 and (.[0] | test("xmpp-agent$")) and .[1] == "--config"' agent.json
-    jq -e '.RunAtLoad == true and .KeepAlive == true' agent.json
-    jq -e '.WorkingDirectory == "/Users/user/work"' agent.json
-    echo '${describe { outputPath = "/Users/user/Library/Logs/xmpp-agent.out"; }}' > out.json
-    jq -e '.StandardOutPath == "/Users/user/Library/Logs/xmpp-agent.out" and .StandardErrorPath == .StandardOutPath' out.json
-    touch $out
-  '';
+  agent-darwin-module =
+    pkgs.runCommand "xmpp-agent-darwin-module" { nativeBuildInputs = [ pkgs.jq ]; }
+      ''
+        echo '${describe { }}' > agent.json
+        jq -e '.ProgramArguments | length == 3 and (.[0] | test("xmpp-agent$")) and .[1] == "--config"' agent.json
+        jq -e '.RunAtLoad == true and .KeepAlive == true' agent.json
+        jq -e '.WorkingDirectory == "/Users/user/work"' agent.json
+        echo '${describe { outputPath = "/Users/user/Library/Logs/xmpp-agent.out"; }}' > out.json
+        jq -e '.StandardOutPath == "/Users/user/Library/Logs/xmpp-agent.out" and .StandardErrorPath == .StandardOutPath' out.json
+        touch $out
+      '';
 
   # The binary accepts the file the module writes, with the password file path, not a secret, in it.
   agent-darwin-settings = pkgs.runCommand "xmpp-agent-darwin-settings" { } ''
@@ -76,14 +81,16 @@ in
   '';
 
   # The launchd file is world-readable: it holds no secret, only paths, and a password file in the store is refused.
-  agent-darwin-no-secret = pkgs.runCommand "xmpp-agent-darwin-no-secret" { nativeBuildInputs = [ pkgs.jq ]; } ''
-    echo '${describe { }}' > agent.json
-    ! grep -qi -e password agent.json
-    ! grep -q 'EnvironmentVariables' agent.json
-    echo '${messages { passwordFile = "${pkgs.hello}/share/password"; }}' > refused.json
-    jq -e 'length >= 1 and (.[0] | test("password"))' refused.json
-    echo '${messages { }}' > ok.json
-    jq -e 'length == 0' ok.json
-    touch $out
-  '';
+  agent-darwin-no-secret =
+    pkgs.runCommand "xmpp-agent-darwin-no-secret" { nativeBuildInputs = [ pkgs.jq ]; }
+      ''
+        echo '${describe { }}' > agent.json
+        ! grep -qi -e password agent.json
+        ! grep -q 'EnvironmentVariables' agent.json
+        echo '${messages { passwordFile = "${pkgs.hello}/share/password"; }}' > refused.json
+        jq -e 'length >= 1 and (.[0] | test("password"))' refused.json
+        echo '${messages { }}' > ok.json
+        jq -e 'length == 0' ok.json
+        touch $out
+      '';
 }
