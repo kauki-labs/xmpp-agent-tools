@@ -808,14 +808,17 @@ impl Settings {
             None => None,
         };
 
-        let xmpp_proxy = match set(&env.xmpp_proxy).or_else(|| raw.xmpp_proxy.clone()) {
+        // not `set`: a present but empty variable is refused, never read as "no proxy" (a direct connection)
+        let xmpp_proxy = match env.xmpp_proxy.clone().or_else(|| raw.xmpp_proxy.clone()) {
             Some(text) => {
                 xmpp_agent_xmpp::parse_proxy(&text)
                     .map_err(|reason| invalid("xmpp_proxy", &reason))?;
-                // no SRV lookup runs through a proxy: the server must be named
-                if server.is_none() {
+                // no SRV lookup runs through a proxy: the server must be named, and fit in a CONNECT line
+                let Some((host, _)) = &server else {
                     return Err(invalid("xmpp_proxy", "needs server_host"));
-                }
+                };
+                xmpp_agent_xmpp::check_target(host)
+                    .map_err(|reason| invalid("server_host", &reason))?;
                 Some(text)
             }
             None => None,
