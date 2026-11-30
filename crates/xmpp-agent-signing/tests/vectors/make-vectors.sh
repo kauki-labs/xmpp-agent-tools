@@ -41,6 +41,11 @@ F=$(g --list-keys --with-colons frank@example.test | awk -F: '/^fpr/{print $10; 
 g --faked-system-time 20261110T000000 --quick-set-expire "$F" 0
 g --armor --export "$F" > "$out/frank.pub.asc"
 
+# gina: a primary key with a signing subkey; she signs with the subkey, then revokes the subkey (the primary stays valid)
+g --faked-system-time 20261101T000000 --quick-gen-key 'Gina <gina@example.test>' ed25519 cert 2031-11-01
+GI=$(g --list-keys --with-colons gina@example.test | awk -F: '/^fpr/{print $10; exit}')
+g --faked-system-time 20261101T000000 --quick-add-key "$GI" ed25519 sign 2031-11-01
+
 w=$(mktemp -d /tmp/xat-msg.XXXX)
 printf 'to: room@rooms.example\nhello agent\n' > "$w/prompt"
 printf 'to: room@rooms.example\n#a3 1\n' > "$w/approval"
@@ -59,6 +64,7 @@ sign "$A" 20261130T130000 "$w/approval" "$out/alice.approval-late.asc"
 sign "$A" 20261101T000000 "$w/approval" "$out/alice.approval-at-key-creation.asc"
 sign "$A" 20261031T235959 "$w/approval" "$out/alice.approval-before-key.asc" --ignore-time-conflict --ignore-valid-from || true
 sign "$F" 20290101T000000 "$w/approval" "$out/frank.approval-2029.asc"
+sign "$GI" $T0 "$w/approval" "$out/gina.approval.asc"
 sign "$B" $T0 "$w/approval"  "$out/bob.approval.asc"
 sign "$C" $T0 "$w/approval"  "$out/carol.approval.asc"   # signed while the primary key was still valid
 sign "$D" $T0 "$w/approval"  "$out/dave.approval.asc"
@@ -68,5 +74,8 @@ sign "$E" $T0 "$w/approval"  "$out/erin.approval-sha1.asc" --digest-algo SHA1 --
 sed 's/^://' "$GNUPGHOME/openpgp-revocs.d/$D.rev" > "$w/dave.rev"
 g --import "$w/dave.rev" >/dev/null 2>&1
 g --armor --export "$D" > "$out/dave.pub.asc"
+# gina revokes her subkey: the edit-key dialogue is scripted (select the subkey, revkey, reason 1 = compromised)
+printf 'key 1\nrevkey\ny\n1\nsubkey compromised in a test\n\ny\nsave\n' | g --faked-system-time 20261201T000000 --command-fd 0 --edit-key "$GI" >/dev/null 2>&1
+g --armor --export "$GI" > "$out/gina.pub.asc"
 rm -rf "$w"
 ls "$out"

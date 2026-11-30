@@ -189,6 +189,16 @@ fn a_revoked_key_is_refused_when_it_is_loaded() {
 }
 
 #[test]
+fn a_revoked_signing_subkey_is_refused_while_the_key_itself_still_loads() {
+    // gina's subkey was revoked after it signed; the date of the revocation does not matter
+    let gina = SigningKey::parse(&vector("gina.pub.asc")).expect("the primary key is not revoked");
+    assert_eq!(
+        verify(&vector("gina.approval.asc"), &gina, T0 + 60),
+        Err(Refusal::KeyRevoked)
+    );
+}
+
+#[test]
 fn a_sha1_signature_is_refused() {
     assert_eq!(
         verify(
