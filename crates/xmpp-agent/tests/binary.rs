@@ -366,3 +366,63 @@ fn a_running_room_mode_binary_should_label_its_series_with_the_configured_rooms_
         "{reply}"
     );
 }
+
+// signed messages: the key files are read at the start, and a bad one stops it
+
+fn key_vector(name: &str) -> String {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../xmpp-agent-signing/tests/vectors")
+        .join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+fn key_file(dir: &str, vector: &str, mode: u32) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("xat-agent-keys-{}-{dir}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("alice.asc");
+    std::fs::write(&path, key_vector(vector)).expect("write");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+    path.to_str().expect("utf8").to_owned()
+}
+
+fn signing_config(name: &str, key_path: &str) -> std::path::PathBuf {
+    write_config(
+        name,
+        &format!("{GOOD}\n[signing.keys]\n\"alice@chat.example.org\" = \"{key_path}\"\n"),
+    )
+}
+
+#[test]
+fn check_config_should_accept_a_signing_key_in_an_owner_only_file() {
+    let key = key_file("ok", "alice.pub.asc", 0o600);
+    let path = signing_config("sign-ok", &key);
+    let out = run(
+        &["--config", path.to_str().expect("utf8"), "--check-config"],
+        &[("XAT_PASSWORD", "pw-from-env-7c1e")],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+}
+
+#[test]
+fn check_config_should_exit_two_and_name_the_jid_when_a_key_file_cannot_be_used() {
+    let open = key_file("open", "alice.pub.asc", 0o644);
+    let revoked = key_file("revoked", "dave.pub.asc", 0o600);
+    let garbage = key_file("garbage", "alice.approval.asc", 0o600);
+    for (name, key) in [
+        ("sign-open", open),
+        ("sign-revoked", revoked),
+        ("sign-garbage", garbage),
+        ("sign-missing", "/nonexistent/alice.asc".to_owned()),
+    ] {
+        let path = signing_config(name, &key);
+        let out = run(
+            &["--config", path.to_str().expect("utf8"), "--check-config"],
+            &[("XAT_PASSWORD", "pw-from-env-7c1e")],
+        );
+        let err = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{name}: {err}");
+        assert!(err.contains("alice@chat.example.org"), "{name}: {err}");
+        assert!(!err.contains("BEGIN PGP"), "{name}: {err}");
+    }
+}
