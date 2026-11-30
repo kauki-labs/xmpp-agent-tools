@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use sasl::common::Credentials;
 use tokio::sync::{mpsc, oneshot};
-use tokio_xmpp::connect::{DirectTlsServerConnector, ServerConnector};
+use tokio_xmpp::connect::ServerConnector;
 use tokio_xmpp::jid::Jid;
 use tokio_xmpp::parsers::ns;
 use tokio_xmpp::parsers::stream_features::StreamFeatures;
@@ -32,8 +32,8 @@ pub type Connector = Box<dyn FnMut(Option<String>, oneshot::Sender<Connection>) 
 /// Set when a connection was handed out, cleared by the owner once the stream reports a session (`Reset` or `Resumed`).
 pub type Unconfirmed = Arc<AtomicBool>;
 
-async fn login(
-    server: &DirectTlsServerConnector,
+async fn login<S: ServerConnector>(
+    server: &S,
     jid: &Jid,
     password: &str,
     timeouts: Timeouts,
@@ -41,7 +41,7 @@ async fn login(
 ) -> Result<
     (
         StreamFeatures,
-        XmppStream<<DirectTlsServerConnector as ServerConnector>::Stream>,
+        XmppStream<S::Stream>,
     ),
     XmppError,
 > {
@@ -65,8 +65,8 @@ async fn login(
     Ok((features, stream))
 }
 
-pub fn connector(
-    server: DirectTlsServerConnector,
+pub fn connector<S: ServerConnector>(
+    server: S,
     jid: Jid,
     password: String,
     timeouts: Timeouts,
@@ -99,6 +99,11 @@ pub fn connector(
                     }
                     Err(XmppError::Auth(e)) => {
                         let _ = fatal.send(Error::Auth(e.to_string()));
+                        break;
+                    }
+                    // the proxy's policy answered: asking again changes nothing
+                    Err(XmppError::Io(e)) if crate::proxy::refusal(&e).is_some() => {
+                        let _ = fatal.send(Error::Server(e.to_string()));
                         break;
                     }
                     Err(XmppError::InvalidState) => {

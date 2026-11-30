@@ -24,6 +24,7 @@ use xmpp_parsers::jid::Jid;
 use xmpp_parsers::message::Message;
 
 use crate::login;
+use crate::proxy::ProxyServerConnector;
 use crate::stanza::{self, Parser};
 use crate::{Archived, Error, Event};
 
@@ -119,18 +120,32 @@ pub struct XmppClient {
 
 impl XmppClient {
     /// [`XmppClient::connect`] through an HTTP CONNECT proxy, named `HOST:PORT` or `http://HOST:PORT`. A proxy needs an explicit
-    /// `cfg.server`: the proxy resolves the name, and no SRV lookup runs here. A bad proxy or a missing server is refused before
-    /// any connection.
+    /// `cfg.server`: the proxy resolves the name, and no SRV lookup runs here. A bad proxy, a missing server or a server name that
+    /// is not a plain host is refused before any connection; a proxy that answers the CONNECT with anything but 200 ends the
+    /// login with [`Error::Server`].
     pub async fn connect_via(
         cfg: Config,
         proxy: &str,
     ) -> Result<(XmppClient, mpsc::Receiver<Event>), Error> {
-        let _ = (cfg, proxy);
-        Err(Error::InvalidArgument("not implemented".into()))
+        let proxy = crate::proxy::parse_proxy(proxy).map_err(Error::InvalidArgument)?;
+        let Some((host, _)) = &cfg.server else {
+            return Err(Error::InvalidArgument(
+                "a proxy needs an explicit server host and port: no SRV lookup runs through it".into(),
+            ));
+        };
+        crate::proxy::check_target(host).map_err(Error::InvalidArgument)?;
+        Self::start(cfg, Some(proxy)).await
     }
 
     /// Connect, log in and bind. The receiver must be read: a full channel stalls the connection.
     pub async fn connect(cfg: Config) -> Result<(XmppClient, mpsc::Receiver<Event>), Error> {
+        Self::start(cfg, None).await
+    }
+
+    async fn start(
+        cfg: Config,
+        proxy: Option<(String, u16)>,
+    ) -> Result<(XmppClient, mpsc::Receiver<Event>), Error> {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let jid: Jid = cfg
             .jid
@@ -146,14 +161,24 @@ impl XmppClient {
         };
         let unconfirmed = login::Unconfirmed::default();
         let (fatal_tx, fatal) = mpsc::unbounded_channel();
-        let connector = login::connector(
-            DirectTlsServerConnector::from(dns),
-            jid,
-            cfg.password,
-            Timeouts::default(),
-            unconfirmed.clone(),
-            fatal_tx,
-        );
+        let connector = match (proxy, cfg.server) {
+            (Some(proxy), Some(target)) => login::connector(
+                ProxyServerConnector { proxy, target },
+                jid,
+                cfg.password,
+                Timeouts::default(),
+                unconfirmed.clone(),
+                fatal_tx,
+            ),
+            _ => login::connector(
+                DirectTlsServerConnector::from(dns),
+                jid,
+                cfg.password,
+                Timeouts::default(),
+                unconfirmed.clone(),
+                fatal_tx,
+            ),
+        };
         let stream = StanzaStream::new(connector, 32);
         let (events, events_rx) = mpsc::channel(256);
         let (cmd_tx, cmd_rx) = mpsc::channel(64);
