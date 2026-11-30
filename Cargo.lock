@@ -4156,6 +4156,7 @@ dependencies = [
  "xmpp-agent-client",
  "xmpp-agent-common",
  "xmpp-agent-directory",
+ "xmpp-agent-signing",
  "xmpp-agent-xmpp",
 ]
 
