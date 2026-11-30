@@ -130,6 +130,12 @@
               module = inputs.self.darwinModules.xmpp-agent or null;
               defaultModule = inputs.self.darwinModules.default or null;
             }
+            // import ./nix/lib-check.nix {
+              inherit inputs pkgs;
+              package = xat.agentPackage;
+              flakeLib = inputs.self.lib or null;
+              nixosModule = inputs.self.nixosModules.xmpp-agent;
+            }
             // import ./nix/default-modules-check.nix {
               inherit inputs pkgs;
               module = inputs.self.nixosModules.default or null;
