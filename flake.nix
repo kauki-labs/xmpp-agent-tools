@@ -75,6 +75,11 @@
               package = xat.agentPackage;
               module = inputs.self.nixosModules.xmpp-agent or null;
             }
+            // import ./nix/agent-darwin-check.nix {
+              inherit inputs pkgs;
+              package = xat.agentPackage;
+              module = inputs.self.darwinModules.xmpp-agent or null;
+            }
             // import ./nix/packages-check.nix {
               inherit pkgs;
               packages = config.packages;
