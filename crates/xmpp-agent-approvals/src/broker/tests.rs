@@ -1749,7 +1749,7 @@ mod shape {
     #[test]
     fn choices_and_numbers_look_like_answers_with_or_without_an_id() {
         for text in [
-            "1", "2", "3", "yes", "No", "deny", "ok", "#a1 1", "#a1 deny", "  y  ", "1 2",
+            "1", "2", "3", "yes", "No", "deny", "ok", "#a1 1", "#a1 deny", "  y  ", "1 2", "10",
         ] {
             assert!(shaped_like_answer(text), "{text:?}");
         }
@@ -1763,7 +1763,6 @@ mod shape {
             "#a1",
             "approve everything",
             "what is 1",
-            "10",
             "helper: 1",
         ] {
             assert!(!shaped_like_answer(text), "{text:?}");
