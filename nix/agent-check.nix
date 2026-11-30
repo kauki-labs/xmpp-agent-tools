@@ -60,8 +60,49 @@ let
   toml = extra: (pkgs.formats.toml { }).generate "agent.toml" (render extra);
   failed = extra: builtins.filter (a: !a.assertion) (evaluated extra).config.assertions;
   messages = extra: builtins.toJSON (map (a: a.message) (failed extra));
+  # An option value outside the agent's bounds must fail at evaluation, not later in `--check-config`.
+  refused = extra: !(builtins.tryEval (builtins.deepSeq (render extra) true)).success;
+  bounds = [
+    {
+      name = "signing.windowSecs 0 is refused";
+      ok = refused { signing.windowSecs = 0; };
+    }
+    {
+      name = "signing.windowSecs 3601 is refused";
+      ok = refused { signing.windowSecs = 3601; };
+    }
+    {
+      name = "signing.windowSecs 1 and 3600 are accepted";
+      ok = !(refused { signing.windowSecs = 1; }) && !(refused { signing.windowSecs = 3600; });
+    }
+    {
+      name = "signing.skewSecs 0 is refused";
+      ok = refused { signing.skewSecs = 0; };
+    }
+    {
+      name = "signing.skewSecs 301 is refused";
+      ok = refused { signing.skewSecs = 301; };
+    }
+    {
+      name = "signing.skewSecs 1 and 300 are accepted";
+      ok = !(refused { signing.skewSecs = 1; }) && !(refused { signing.skewSecs = 300; });
+    }
+    {
+      name = "approvalTimeoutSecs 0 and 86401 are refused";
+      ok = refused { approvalTimeoutSecs = 0; } && refused { approvalTimeoutSecs = 86401; };
+    }
+    {
+      name = "approvalTimeoutSecs 1 and 86400 are accepted";
+      ok = !(refused { approvalTimeoutSecs = 1; }) && !(refused { approvalTimeoutSecs = 86400; });
+    }
+  ];
+  outOfBounds = map (c: c.name) (builtins.filter (c: !c.ok) bounds);
 in
 {
+  agent-bounds =
+    assert lib.assertMsg (outOfBounds == [ ]) "option bounds do not match the agent: ${builtins.toJSON outOfBounds}";
+    pkgs.runCommand "xmpp-agent-bounds" { } "touch $out";
+
   agent-module = pkgs.runCommand "xmpp-agent-module" { nativeBuildInputs = [ pkgs.jq ]; } ''
     echo '${describe { }}' > unit.json
     jq -e '.ExecStart | test("xmpp-agent --config ")' unit.json
