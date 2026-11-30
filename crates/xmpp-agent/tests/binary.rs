@@ -426,3 +426,183 @@ fn check_config_should_exit_two_and_name_the_jid_when_a_key_file_cannot_be_used(
         assert!(!err.contains("BEGIN PGP"), "{name}: {err}");
     }
 }
+
+#[test]
+fn check_config_should_refuse_a_bad_proxy_and_never_repeat_it() {
+    let env = [("XAT_PASSWORD", "pw")];
+    for (value, code) in [
+        ("user:s3cret@127.0.0.1:3128", 2),
+        ("https://127.0.0.1:3128", 2),
+        ("127.0.0.1", 2),
+        ("127.0.0.1:3128", 0),
+    ] {
+        let path = write_config(
+            "proxy-value",
+            &format!("{GOOD}server_host = \"chat.example.org\"\nxmpp_proxy = \"{value}\"\n"),
+        );
+        let out = run(
+            &["--config", path.to_str().expect("utf8"), "--check-config"],
+            &env,
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(code),
+            "{value}: {}",
+            text(&out.stderr)
+        );
+        assert!(
+            !text(&out.stderr).contains("s3cret"),
+            "{}",
+            text(&out.stderr)
+        );
+        assert!(!text(&out.stdout).contains("s3cret"));
+        if code == 2 {
+            assert!(
+                text(&out.stderr).contains("xmpp_proxy"),
+                "{}",
+                text(&out.stderr)
+            );
+        }
+    }
+}
+
+#[test]
+fn check_config_should_refuse_a_proxy_without_a_server_host() {
+    let path = write_config(
+        "proxy-no-server",
+        &format!("{GOOD}xmpp_proxy = \"127.0.0.1:3128\"\n"),
+    );
+    let out = run(
+        &["--config", path.to_str().expect("utf8"), "--check-config"],
+        &[("XAT_PASSWORD", "pw")],
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("xmpp_proxy"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+/// The proxy answers 403 to the one CONNECT it gets and hands back the request head.
+fn refusing_proxy() -> (u16, std::thread::JoinHandle<String>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            if stream.read(&mut byte).expect("read") == 0 {
+                break;
+            }
+            head.push(byte[0]);
+        }
+        let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n");
+        String::from_utf8_lossy(&head).into_owned()
+    });
+    (port, handle)
+}
+
+#[test]
+fn a_run_should_connect_through_the_proxy_and_stop_when_it_refuses() {
+    let (port, proxy) = refusing_proxy();
+    let path = write_config(
+        "proxy-run",
+        &format!(
+            "{GOOD}server_host = \"chat.example.org\"\nserver_port = 5223\nxmpp_proxy = \"127.0.0.1:{port}\"\n"
+        ),
+    );
+    let out = run(
+        &["--config", path.to_str().expect("utf8")],
+        &[("XAT_PASSWORD", "pw-proxy-run-5d2a")],
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("403"), "{}", text(&out.stderr));
+    assert_eq!(
+        proxy.join().expect("proxy"),
+        "CONNECT chat.example.org:5223 HTTP/1.1\r\nHost: chat.example.org:5223\r\n\r\n"
+    );
+    let shown = format!("{}{}", text(&out.stdout), text(&out.stderr));
+    assert!(!shown.contains("pw-proxy-run-5d2a"), "{shown}");
+    assert!(
+        !shown.contains(&format!("127.0.0.1:{port}")),
+        "the proxy address is not logged: {shown}"
+    );
+}
+
+#[test]
+fn check_config_should_refuse_a_server_host_a_proxy_cannot_carry_and_an_empty_proxy_variable() {
+    let path = write_config(
+        "proxy-bad-host",
+        &format!("{GOOD}server_host = \"chat example.org\"\nxmpp_proxy = \"127.0.0.1:3128\"\n"),
+    );
+    let out = run(
+        &["--config", path.to_str().expect("utf8"), "--check-config"],
+        &[("XAT_PASSWORD", "pw")],
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("server_host"),
+        "{}",
+        text(&out.stderr)
+    );
+    let path = write_config(
+        "proxy-empty-env",
+        &format!("{GOOD}server_host = \"chat.example.org\"\n"),
+    );
+    let out = run(
+        &["--config", path.to_str().expect("utf8"), "--check-config"],
+        &[("XAT_PASSWORD", "pw"), ("XAT_XMPP_PROXY", "")],
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("xmpp_proxy"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+/// One proxy that is not there and one that answers with something that is not HTTP: the run ends (the login gives up after its
+/// connect timeout) and neither the proxy address nor the password is printed anywhere.
+#[test]
+fn a_run_should_end_without_printing_the_proxy_when_it_is_down_or_answers_garbage() {
+    use std::io::{Read, Write};
+    let closed = free_port();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let garbage = listener.local_addr().expect("address").port();
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let mut sink = [0u8; 256];
+            let _ = stream.read(&mut sink);
+            let _ = stream.write_all(b"SSH-2.0-OpenSSH_9.9\r\n\r\n");
+        }
+    });
+    let runs: Vec<_> = [closed, garbage]
+        .into_iter()
+        .map(|port| {
+            std::thread::spawn(move || {
+                let path = write_config(
+                    &format!("proxy-down-{port}"),
+                    &format!("{GOOD}server_host = \"chat.example.org\"\nserver_port = 5223\nxmpp_proxy = \"127.0.0.1:{port}\"\n"),
+                );
+                let out = run(
+                    &["--config", path.to_str().expect("utf8")],
+                    &[("XAT_PASSWORD", "pw-proxy-down-8e41")],
+                );
+                (port, out)
+            })
+        })
+        .collect();
+    for run in runs {
+        let (port, out) = run.join().expect("run");
+        assert_eq!(out.status.code(), Some(1), "{port}: {}", text(&out.stderr));
+        let shown = format!("{}{}", text(&out.stdout), text(&out.stderr));
+        assert!(
+            !shown.contains(&port.to_string()),
+            "{port}: the proxy address is printed: {shown}"
+        );
+        assert!(!shown.contains("pw-proxy-down-8e41"), "{port}: {shown}");
+    }
+}

@@ -152,6 +152,8 @@ pub struct Env {
     pub agent_turn_cap: Option<String>,
     /// `XAT_METRICS_LISTEN`.
     pub metrics_listen: Option<String>,
+    /// `XAT_XMPP_PROXY`.
+    pub xmpp_proxy: Option<String>,
     /// `XAT_SIGNING_KEYS`: `jid=path` pairs separated by commas or whitespace.
     pub signing_keys: Option<String>,
     /// `XAT_SIGNING_WINDOW_SECS`.
@@ -246,6 +248,8 @@ pub struct Settings {
     pub agent_turn_cap: u32,
     /// Where the metrics endpoint listens: an IP address and a port, never a wildcard. `None` serves none.
     pub metrics_listen: Option<std::net::SocketAddr>,
+    /// HTTP CONNECT proxy the XMPP connection goes through, `HOST:PORT` or `http://HOST:PORT`; no credentials. Needs `server`.
+    pub xmpp_proxy: Option<String>,
     /// Signed messages from the humans: the keys and the rules.
     pub signing: SigningSettings,
 }
@@ -306,6 +310,7 @@ struct FileSettings {
     room_rate_limit: Option<i64>,
     agent_turn_cap: Option<i64>,
     metrics_listen: Option<String>,
+    xmpp_proxy: Option<String>,
     signing: Option<SigningFile>,
 }
 
@@ -803,6 +808,21 @@ impl Settings {
             None => None,
         };
 
+        // not `set`: a present but empty variable is refused, never read as "no proxy" (a direct connection)
+        let xmpp_proxy = match env.xmpp_proxy.clone().or_else(|| raw.xmpp_proxy.clone()) {
+            Some(text) => {
+                xmpp_agent_xmpp::parse_proxy(&text)
+                    .map_err(|reason| invalid("xmpp_proxy", &reason))?;
+                // no SRV lookup runs through a proxy: the server must be named, and fit in a CONNECT line
+                let Some((host, _)) = &server else {
+                    return Err(invalid("xmpp_proxy", "needs server_host"));
+                };
+                xmpp_agent_xmpp::check_target(host)
+                    .map_err(|reason| invalid("server_host", &reason))?;
+                Some(text)
+            }
+            None => None,
+        };
         let signing = signing(env, raw.signing.as_ref(), &allowed, &approvers)?;
 
         Ok(Self {
@@ -842,6 +862,7 @@ impl Settings {
             room_rate_limit,
             agent_turn_cap,
             metrics_listen,
+            xmpp_proxy,
             signing,
         })
     }
@@ -867,6 +888,8 @@ impl Settings {
 
 #[cfg(test)]
 mod metrics_tests;
+#[cfg(test)]
+mod proxy_tests;
 #[cfg(test)]
 mod room_tests;
 #[cfg(test)]

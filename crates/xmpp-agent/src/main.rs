@@ -76,6 +76,7 @@ fn read_env() -> Env {
         require_signed_approvals: var("XAT_REQUIRE_SIGNED_APPROVALS"),
         require_signed_prompts: var("XAT_REQUIRE_SIGNED_PROMPTS"),
         metrics_listen: var("XAT_METRICS_LISTEN"),
+        xmpp_proxy: var("XAT_XMPP_PROXY"),
     }
 }
 
@@ -233,9 +234,11 @@ async fn run_rooms(
         password: settings.password.expose().to_owned(),
         server: settings.server.clone(),
     };
-    let (client, events) = XmppClient::connect(config)
-        .await
-        .map_err(|e| e.to_string())?;
+    let connected = match settings.xmpp_proxy.as_deref() {
+        Some(proxy) => XmppClient::connect_via(config, proxy).await,
+        None => XmppClient::connect(config).await,
+    };
+    let (client, events) = connected.map_err(|e| e.to_string())?;
     let mut events = match settings.live_snapshot.clone() {
         Some(path) => {
             start_discovery(
@@ -349,9 +352,11 @@ async fn run(settings: Settings, keys: std::sync::Arc<Keys>) -> Result<(), Strin
         password: settings.password.expose().to_owned(),
         server,
     };
-    let (client, events) = XmppClient::connect(config)
-        .await
-        .map_err(|e| e.to_string())?;
+    let connected = match settings.xmpp_proxy.as_deref() {
+        Some(proxy) => XmppClient::connect_via(config, proxy).await,
+        None => XmppClient::connect(config).await,
+    };
+    let (client, events) = connected.map_err(|e| e.to_string())?;
     let events = match settings.live_snapshot.clone() {
         Some(path) => start_discovery(&client, events, path, &[], "").await,
         None => events,

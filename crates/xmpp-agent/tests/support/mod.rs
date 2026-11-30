@@ -186,6 +186,7 @@ pub fn settings() -> Settings {
         room_rate_limit: 6,
         agent_turn_cap: 2,
         metrics_listen: None,
+        xmpp_proxy: None,
         signing: SigningSettings::default(),
     }
 }

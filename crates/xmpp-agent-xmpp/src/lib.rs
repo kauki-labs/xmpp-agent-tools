@@ -12,7 +12,7 @@ pub mod stanza;
 use std::fmt;
 
 pub use client::{Config, XmppClient};
-pub use proxy::parse_proxy;
+pub use proxy::{check_target, parse_proxy};
 
 /// Something that arrived from the server.
 #[derive(Debug, Clone, PartialEq, Eq)]

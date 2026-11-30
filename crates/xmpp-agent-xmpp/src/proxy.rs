@@ -72,7 +72,7 @@ pub fn parse_proxy(raw: &str) -> Result<(String, u16), String> {
 
 /// A server name safe to put in a request line and a `Host` header: no space, control character or delimiter that could
 /// start another header or change the target.
-pub(crate) fn check_target(host: &str) -> Result<(), String> {
+pub fn check_target(host: &str) -> Result<(), String> {
     if host.is_empty()
         || host
             .chars()
