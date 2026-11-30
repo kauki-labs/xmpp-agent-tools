@@ -127,12 +127,16 @@ in
   '';
 
   # Its parser refuses an unknown key, so a password written into the file stops the start: the check fails if the module ever lets one through.
+  # The parser reports the line only, never the key or its value, so the error must name neither.
   agent-settings-unknown-key = pkgs.runCommand "xmpp-agent-settings-unknown-key" { } ''
     export XAT_PASSWORD=placeholder XAT_CWD="$PWD"
     cp ${toml { }} bad.toml && chmod u+w bad.toml
     echo 'password = "placeholder"' >> bad.toml
-    ! ${package}/bin/xmpp-agent --check-config --config bad.toml 2> err
-    grep -q 'password' err
+    code=0
+    ${package}/bin/xmpp-agent --check-config --config bad.toml 2> err || code=$?
+    test "$code" = 2
+    grep -q 'not valid TOML' err
+    ! grep -q 'placeholder' err
     touch $out
   '';
 
