@@ -100,7 +100,9 @@ let
 in
 {
   agent-bounds =
-    assert lib.assertMsg (outOfBounds == [ ]) "option bounds do not match the agent: ${builtins.toJSON outOfBounds}";
+    assert lib.assertMsg (
+      outOfBounds == [ ]
+    ) "option bounds do not match the agent: ${builtins.toJSON outOfBounds}";
     pkgs.runCommand "xmpp-agent-bounds" { } "touch $out";
 
   agent-module = pkgs.runCommand "xmpp-agent-module" { nativeBuildInputs = [ pkgs.jq ]; } ''
