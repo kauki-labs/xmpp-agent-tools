@@ -140,6 +140,8 @@ pub struct Env {
     pub room_rate_limit: Option<String>,
     /// `XAT_AGENT_TURN_CAP`.
     pub agent_turn_cap: Option<String>,
+    /// `XAT_METRICS_LISTEN`.
+    pub metrics_listen: Option<String>,
 }
 
 /// Why the settings are unusable. No variant holds a secret.
@@ -222,6 +224,8 @@ pub struct Settings {
     pub room_rate_limit: u32,
     /// Consecutive turns that agent accounts (`bot-*`, `sbx-*`) may start in one room before a human speaks. At least 1.
     pub agent_turn_cap: u32,
+    /// Where the metrics endpoint listens: an IP address and a port, never a wildcard. `None` serves none.
+    pub metrics_listen: Option<std::net::SocketAddr>,
 }
 
 /// The keys of the config file. Unknown keys are an error, so a password written into the file is refused, not ignored.
@@ -252,6 +256,7 @@ struct FileSettings {
     room_nick: Option<String>,
     room_rate_limit: Option<i64>,
     agent_turn_cap: Option<i64>,
+    metrics_listen: Option<String>,
 }
 
 /// The `[directory]` table. Unknown keys are an error here too.
@@ -663,6 +668,7 @@ impl Settings {
             room_nick,
             room_rate_limit,
             agent_turn_cap,
+            metrics_listen: None,
         })
     }
 
@@ -685,6 +691,8 @@ impl Settings {
     }
 }
 
+#[cfg(test)]
+mod metrics_tests;
 #[cfg(test)]
 mod room_tests;
 

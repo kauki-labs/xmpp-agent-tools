@@ -13,6 +13,7 @@ use tokio::time::{Instant, sleep};
 use xmpp_agent::chat::{Chat, ChatError};
 use xmpp_agent::config::{ChatMode, PermissionMode, Secret, Settings};
 use xmpp_agent::log::{Log, LogEvent};
+use xmpp_agent::metrics::Metrics;
 use xmpp_agent::session::{Session, SessionError};
 use xmpp_agent_xmpp::Event;
 
@@ -184,6 +185,7 @@ pub fn settings() -> Settings {
         room_nick: String::new(),
         room_rate_limit: 6,
         agent_turn_cap: 2,
+        metrics_listen: None,
     }
 }
 
@@ -191,6 +193,7 @@ pub fn settings() -> Settings {
 pub struct Rig {
     pub chat: FakeChat,
     pub log: MemoryLog,
+    pub metrics: Metrics,
     tx: mpsc::Sender<Event>,
     task: JoinHandle<Result<(), SessionError>>,
 }
@@ -199,7 +202,9 @@ impl Rig {
     pub async fn start(settings: Settings) -> Self {
         let chat = FakeChat::default();
         let log = MemoryLog::default();
-        let mut session = Session::new(settings, chat.clone(), log.clone());
+        let metrics = Metrics::new(&[]);
+        let mut session =
+            Session::new(settings, chat.clone(), log.clone()).with_metrics(metrics.scope(None));
         session.start().await.expect("the agent starts");
         let (tx, mut rx) = mpsc::channel(64);
         let task = tokio::spawn(async move {
@@ -210,6 +215,7 @@ impl Rig {
         Self {
             chat,
             log,
+            metrics,
             tx,
             task,
         }
@@ -219,7 +225,9 @@ impl Rig {
     pub async fn start_room(settings: Settings, room: &str) -> Self {
         let chat = FakeChat::default();
         let log = MemoryLog::default();
-        let mut session = Session::new_room(settings, chat.clone(), log.clone(), room);
+        let metrics = Metrics::new(&[room.to_owned()]);
+        let mut session = Session::new_room(settings, chat.clone(), log.clone(), room)
+            .with_metrics(metrics.scope(Some(room)));
         session.start().await.expect("the agent starts");
         let (tx, mut rx) = mpsc::channel(64);
         let task = tokio::spawn(async move {
@@ -230,8 +238,31 @@ impl Rig {
         Self {
             chat,
             log,
+            metrics,
             tx,
             task,
+        }
+    }
+
+    /// The value of the series `name` (with its labels, as the endpoint prints it), or `None` when there is no such series.
+    pub fn metric(&self, series: &str) -> Option<u64> {
+        self.metrics.render().lines().find_map(|line| {
+            let (name, number) = line.rsplit_once(' ')?;
+            (name == series).then(|| number.parse().expect("a whole number"))
+        })
+    }
+
+    /// Wait until the series `name` has the value `wanted`.
+    pub async fn wait_metric(&self, series: &str, wanted: u64) {
+        let deadline = Instant::now() + WAIT;
+        while self.metric(series) != Some(wanted) {
+            assert!(
+                Instant::now() < deadline,
+                "{series} is {:?}, not {wanted}\n{}",
+                self.metric(series),
+                self.metrics.render()
+            );
+            sleep(Duration::from_millis(20)).await;
         }
     }
 

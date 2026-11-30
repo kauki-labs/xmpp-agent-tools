@@ -27,6 +27,7 @@ use crate::format::{
     rejection_text, status_text, tool_line, turn_messages,
 };
 use crate::log::{ERROR_MAX_CHARS, Log, LogEvent};
+use crate::metrics::Scope;
 use crate::rooms::{RateLimiter, TurnCap, addressed, is_agent_jid};
 
 /// The approvals context: there is one conversation, so one context.
@@ -93,6 +94,7 @@ pub struct Session<C, L> {
     room: Option<RoomState>,
     /// The clock of the room limiter, in seconds since the loop was built.
     clock: Instant,
+    metrics: Scope,
 }
 
 /// What a loop in room mode knows about its room.
@@ -155,7 +157,15 @@ impl<C: Chat, L: Log> Session<C, L> {
             waiting: HashMap::new(),
             room: None,
             clock: started,
+            metrics: Scope::none(),
         }
+    }
+
+    /// Count this loop's events in `metrics`. Without it nothing is counted.
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: Scope) -> Self {
+        self.metrics = metrics;
+        self
     }
 
     /// A loop for one room: it answers in `room` and takes only the room's messages. The settings carry the nickname and the limits.

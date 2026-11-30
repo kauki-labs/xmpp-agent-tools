@@ -594,3 +594,37 @@ async fn a_second_allowed_human_should_be_told_once_when_the_agent_is_dead() {
     assert_eq!((told(ALICE), told(CAROL)), (1, 1));
     rig.finish().await.expect("clean end");
 }
+
+#[tokio::test]
+async fn a_direct_message_loop_should_count_turns_approvals_exits_and_reconnects_without_a_room_label()
+ {
+    let rig = Rig::start(settings()).await;
+    rig.say(ALICE, "hello").await;
+    rig.chat.wait_for(ALICE, "hello").await;
+    rig.wait_metric("xmppagent_turns_started_total", 1).await;
+    rig.wait_metric("xmppagent_turns_ended_total{stop_reason=\"end_turn\"}", 1)
+        .await;
+    rig.say(ALICE, "ask").await;
+    rig.chat.wait_for(ALICE, "Approval #").await;
+    rig.wait_metric("xmppagent_approvals_asked_total", 1).await;
+    rig.wait_metric("xmppagent_busy_sessions", 1).await;
+    rig.say(ALICE, "1").await;
+    rig.wait_metric("xmppagent_approvals_approved_total", 1)
+        .await;
+    rig.say(ALICE, "hello").await;
+    rig.event(Event::Reconnecting).await;
+    assert_eq!(rig.metric("xmppagent_reconnects_total"), Some(0));
+    rig.event(Event::Reconnected { resumed: true }).await;
+    rig.wait_metric("xmppagent_reconnects_total", 1).await;
+    rig.say(ALICE, "die").await;
+    rig.wait_metric("xmppagent_acp_exits_total", 1).await;
+    rig.wait_metric("xmppagent_busy_sessions", 0).await;
+    rig.say("carol@chat.example.org", "hello").await;
+    rig.wait_metric(
+        "xmppagent_messages_dropped_total{reason=\"sender_not_allowed\"}",
+        1,
+    )
+    .await;
+    assert!(!rig.metrics.render().contains("room="));
+    rig.finish().await.expect("clean end");
+}

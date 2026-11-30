@@ -68,6 +68,7 @@ fn read_env() -> Env {
         room_nick: var("XAT_ROOM_NICK"),
         room_rate_limit: var("XAT_ROOM_RATE_LIMIT"),
         agent_turn_cap: var("XAT_AGENT_TURN_CAP"),
+        metrics_listen: var("XAT_METRICS_LISTEN"),
     }
 }
 
