@@ -21,11 +21,14 @@ class Classify(unittest.TestCase):
             self.assertTrue(changes.classify([path])["code"], path)
 
     def test_workflow_changes_run_the_workflow_lint_only(self):
-        self.assertEqual(changes.classify([".github/workflows/pr.yaml"]), {"code": False, "workflows": True, "rust": False})
+        self.assertEqual(changes.classify([".github/workflows/main.yaml"]), {"code": False, "workflows": True, "rust": False})
         self.assertEqual(changes.classify([".github/CODEOWNERS"]), {"code": False, "workflows": True, "rust": False})
 
+    def test_a_change_to_the_pull_request_workflow_runs_the_rust_job_it_defines(self):
+        self.assertEqual(changes.classify([".github/workflows/pr.yaml"]), {"code": False, "workflows": True, "rust": True})
+
     def test_a_mixed_change_runs_both(self):
-        self.assertEqual(changes.classify([".github/workflows/pr.yaml", "src/a.py"]), {"code": True, "workflows": True, "rust": False})
+        self.assertEqual(changes.classify([".github/workflows/main.yaml", "src/a.py"]), {"code": True, "workflows": True, "rust": False})
 
     def test_an_empty_list_runs_everything(self):
         self.assertEqual(changes.classify([]), {"code": True, "workflows": True, "rust": True})
@@ -58,7 +61,7 @@ class Rust(unittest.TestCase):
             self.assertTrue(changes.classify(["README.md", path])["rust"], path)
 
     def test_a_change_without_rust_files_skips_the_rust_job(self):
-        for path in ("README.md", "src/xmpp_agent_client/router.py", "tests/test_router.py", ".github/workflows/pr.yaml", "docs/ci.md", "justfile"):
+        for path in ("README.md", "src/xmpp_agent_client/router.py", "tests/test_router.py", ".github/workflows/main.yaml", "docs/ci.md", "justfile"):
             self.assertFalse(changes.classify([path])["rust"], path)
 
     def test_lookalike_names_are_not_rust(self):
@@ -117,7 +120,7 @@ class ProsodyJob(unittest.TestCase):
 class Main(unittest.TestCase):
     def test_writes_github_output_lines(self):
         with tempfile.NamedTemporaryFile("r+", suffix=".out") as out:
-            rc = changes.main(io.StringIO("README.md\n.github/workflows/pr.yaml\n"), out.name)
+            rc = changes.main(io.StringIO("README.md\n.github/workflows/main.yaml\n"), out.name)
             out.seek(0)
             lines = sorted(out.read().split())
         self.assertEqual(rc, 0)
