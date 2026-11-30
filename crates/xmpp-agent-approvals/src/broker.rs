@@ -925,6 +925,17 @@ fn parse_choice(text: &str) -> Option<(Choice, &str)> {
     }
 }
 
+/// The `#id` that a reply names, if it has one: `#a1 1` names `a1`.
+pub fn answer_id(_text: &str) -> Option<&str> {
+    None
+}
+
+/// Whether the text is shaped like an answer to a request, with or without a `#id`: a choice word (1, 2, 3, yes, no, deny, ...) or
+/// the numbers that answer a question. It decides nothing and changes nothing.
+pub fn shaped_like_answer(_text: &str) -> bool {
+    false
+}
+
 /// The `#id` of a reply and the rest of the text.
 ///
 /// The id leads (`#a1 3`), trails (`3 #a1`) or stands alone (`#a1`); it is ASCII letters and digits.

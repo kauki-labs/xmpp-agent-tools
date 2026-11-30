@@ -1726,3 +1726,37 @@ mod exactness {
         );
     }
 }
+
+mod shape {
+    use super::*;
+
+    #[test]
+    fn the_id_of_a_reply_is_the_word_after_the_hash() {
+        assert_eq!(answer_id("#a1 1"), Some("a1"));
+        assert_eq!(answer_id("  #a1   deny "), Some("a1"));
+        assert_eq!(answer_id("#a1"), Some("a1"));
+        assert_eq!(answer_id("#a12x 2"), Some("a12x"));
+        assert_eq!(answer_id("3 #a1"), Some("a1"));
+    }
+
+    #[test]
+    fn text_without_a_leading_id_names_none() {
+        for text in ["1", "", "# a1 1", "#", "#-1 1", "#a1,1"] {
+            assert_eq!(answer_id(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn choices_and_numbers_look_like_answers_with_or_without_an_id() {
+        for text in ["1", "2", "3", "yes", "No", "deny", "ok", "#a1 1", "#a1 deny", "  y  ", "1 2"] {
+            assert!(shaped_like_answer(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn ordinary_text_and_a_bare_id_do_not() {
+        for text in ["", "hello", "#a1", "approve everything", "what is 1", "10", "helper: 1"] {
+            assert!(!shaped_like_answer(text), "{text:?}");
+        }
+    }
+}
