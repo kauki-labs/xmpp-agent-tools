@@ -114,9 +114,9 @@ A `null` option is left out of the file, so the agent's own default applies. The
 ## Check it
 
 1. The flake's own checks run `--check-config` against the rendered file with a placeholder password. On a host, find the file in the
-   unit (`systemctl cat xmpp-agent` on NixOS, the plist's second argument on macOS) and run
+   unit (`systemctl cat xmpp-agent` on NixOS, the argument after `--config` in the plist on macOS) and run
    `XAT_PASSWORD_FILE=<your password file> xmpp-agent --check-config --config <that file>`. It prints `config ok` and exits 0.
-2. Send the agent a message from an `allowed` JID and send `!status`.
+2. Send the agent a message from an `allowed` JID and send `/status`.
 
 ## Not covered
 
