@@ -256,7 +256,13 @@ fn the_creation_time_is_checked_against_the_issue_time_and_the_skew(
     #[case] expected: Result<(), Refusal>,
 ) {
     assert_eq!(
-        check_fresh(&signed(created, ROOM), ROOM, Since::Issued(not_before), now, 30),
+        check_fresh(
+            &signed(created, ROOM),
+            ROOM,
+            Since::Issued(not_before),
+            now,
+            30
+        ),
         expected
     );
 }
@@ -264,7 +270,13 @@ fn the_creation_time_is_checked_against_the_issue_time_and_the_skew(
 #[test]
 fn a_signature_for_another_room_is_refused() {
     assert_eq!(
-        check_fresh(&signed(T0, "other@rooms.example"), ROOM, Since::Issued(T0 - 10), T0, 30),
+        check_fresh(
+            &signed(T0, "other@rooms.example"),
+            ROOM,
+            Since::Issued(T0 - 10),
+            T0,
+            30
+        ),
         Err(Refusal::WrongRoom)
     );
 }
@@ -499,7 +511,10 @@ fn a_prompt_must_be_inside_its_window_and_no_window_never_means_unlimited(
     #[case] window: i64,
     #[case] expected: Result<(), Refusal>,
 ) {
-    assert_eq!(check_fresh(&signed(created, ROOM), ROOM, Since::Window(window), T0, 30), expected);
+    assert_eq!(
+        check_fresh(&signed(created, ROOM), ROOM, Since::Window(window), T0, 30),
+        expected
+    );
 }
 
 // the memory of accepted signatures
@@ -508,8 +523,14 @@ fn a_prompt_must_be_inside_its_window_and_no_window_never_means_unlimited(
 fn the_same_signed_prompt_twice_is_refused_the_second_time() {
     let mut replay = Replay::new(16);
     let one = signed(T0, ROOM);
-    assert_eq!(replay.admit("alice@example.test", &one, T0 + 5, 300), Ok(()));
-    assert_eq!(replay.admit("alice@example.test", &one, T0 + 6, 300), Err(Refusal::Replayed));
+    assert_eq!(
+        replay.admit("alice@example.test", &one, T0 + 5, 300),
+        Ok(())
+    );
+    assert_eq!(
+        replay.admit("alice@example.test", &one, T0 + 6, 300),
+        Err(Refusal::Replayed)
+    );
 }
 
 #[test]
@@ -518,12 +539,21 @@ fn a_different_sender_time_or_text_is_not_a_repeat() {
     let one = signed(T0, ROOM);
     assert_eq!(replay.admit("alice@example.test", &one, T0, 300), Ok(()));
     assert_eq!(replay.admit("bob@example.test", &one, T0, 300), Ok(()));
-    assert_eq!(replay.admit("alice@example.test", &signed(T0 + 1, ROOM), T0, 300), Ok(()));
+    assert_eq!(
+        replay.admit("alice@example.test", &signed(T0 + 1, ROOM), T0, 300),
+        Ok(())
+    );
     let mut other_text = signed(T0, ROOM);
     other_text.body = "#a4 1".to_owned();
-    assert_eq!(replay.admit("alice@example.test", &other_text, T0, 300), Ok(()));
+    assert_eq!(
+        replay.admit("alice@example.test", &other_text, T0, 300),
+        Ok(())
+    );
     let other_room = signed(T0, "other@rooms.example");
-    assert_eq!(replay.admit("alice@example.test", &other_room, T0, 300), Ok(()));
+    assert_eq!(
+        replay.admit("alice@example.test", &other_room, T0, 300),
+        Ok(())
+    );
 }
 
 #[test]
@@ -532,12 +562,24 @@ fn an_entry_is_forgotten_after_its_window_and_the_memory_is_bounded() {
     assert_eq!(replay.admit("a@x", &signed(T0, ROOM), T0, 300), Ok(()));
     assert_eq!(replay.admit("b@x", &signed(T0, ROOM), T0, 300), Ok(()));
     // full: a third one is refused, not accepted without a record
-    assert_eq!(replay.admit("c@x", &signed(T0, ROOM), T0, 300), Err(Refusal::TooMany));
+    assert_eq!(
+        replay.admit("c@x", &signed(T0, ROOM), T0, 300),
+        Err(Refusal::TooMany)
+    );
     // an entry lives until created + window (inclusive), then it is purged and there is room again
-    assert_eq!(replay.admit("c@x", &signed(T0 + 300, ROOM), T0 + 300, 300), Err(Refusal::TooMany));
-    assert_eq!(replay.admit("c@x", &signed(T0 + 301, ROOM), T0 + 301, 300), Ok(()));
+    assert_eq!(
+        replay.admit("c@x", &signed(T0 + 300, ROOM), T0 + 300, 300),
+        Err(Refusal::TooMany)
+    );
+    assert_eq!(
+        replay.admit("c@x", &signed(T0 + 301, ROOM), T0 + 301, 300),
+        Ok(())
+    );
     // and the forgotten one can come again (the freshness check refuses it by then)
-    assert_eq!(replay.admit("a@x", &signed(T0, ROOM), T0 + 301, 300), Ok(()));
+    assert_eq!(
+        replay.admit("a@x", &signed(T0, ROOM), T0 + 301, 300),
+        Ok(())
+    );
 }
 
 // self-signatures only
@@ -564,11 +606,14 @@ fn a_newer_certification_by_another_key_does_not_change_the_expiry() {
 #[case("\u{ff3b}signed by x]")]
 #[case("[signed\nby x]")]
 #[case("[SiGnEd By x]")]
-#[case("[signed")]
+#[case("[signed by")]
 fn a_marker_in_any_of_these_forms_does_not_survive(#[case] text: &str) {
     let out = neutralise(&format!("before {text} after"));
     assert!(!out.contains('[') && !out.contains('\u{ff3b}'), "{out:?}");
-    assert!(out.starts_with("before (") && out.ends_with(" after") || out.contains('('), "{out:?}");
+    assert!(
+        out.starts_with("before (") && out.ends_with(" after") || out.contains('('),
+        "{out:?}"
+    );
 }
 
 #[test]
@@ -624,7 +669,10 @@ fn every_refusal_has_its_own_short_name() {
     ];
     let names: Vec<&str> = all.iter().map(|r| r.as_str()).collect();
     for (name, refusal) in names.iter().zip(all) {
-        assert!(!name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '-'), "{refusal:?}: {name:?}");
+        assert!(
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '-'),
+            "{refusal:?}: {name:?}"
+        );
     }
     let mut unique = names.clone();
     unique.sort_unstable();

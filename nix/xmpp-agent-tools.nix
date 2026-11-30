@@ -17,12 +17,13 @@ let
 
   commonArgs = {
     # The Cargo sources, plus the Python oracle of the provisioner's parity test: `cleanCargoSource` drops it, and the test that pins
-    # it by hash needs it in the sandbox. (The parity run itself needs Prosody and Python with slixmpp, so it is not a flake check.)
+    # it by hash needs it in the sandbox. Also the signature vectors of the signing crate, which its tests read. (The parity run itself needs Prosody and Python with slixmpp, so it is not a flake check.)
     src = pkgs.lib.fileset.toSource {
       root = ./..;
       fileset = pkgs.lib.fileset.unions [
         (craneLib.fileset.commonCargoSources ./..)
         ./../crates/xmpp-agent-provision/tests/oracle
+        ./../crates/xmpp-agent-signing/tests/vectors
       ];
     };
     pname = "xmpp-agent-tools";

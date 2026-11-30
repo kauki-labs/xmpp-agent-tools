@@ -5,7 +5,9 @@
 //! pure: the time is an argument, and the only I/O is loading a key file.
 
 use std::collections::HashMap;
+use std::collections::hash_map::RandomState;
 use std::fs::OpenOptions;
+use std::hash::BuildHasher;
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
@@ -68,12 +70,25 @@ pub enum Refusal {
 impl Refusal {
     /// A short fixed name for a log line.
     pub fn as_str(self) -> &'static str {
-        ""
+        match self {
+            Self::Malformed => "malformed",
+            Self::BadSignature => "bad-signature",
+            Self::KeyExpired => "key-expired",
+            Self::KeyRevoked => "key-revoked",
+            Self::WeakHash => "weak-hash",
+            Self::NoCreationTime => "no-creation-time",
+            Self::NoKey => "no-key",
+            Self::WrongRoom => "wrong-room",
+            Self::TooOld => "too-old",
+            Self::TooNew => "too-new",
+            Self::Replayed => "replayed",
+            Self::TooMany => "too-many",
+        }
     }
 }
 
-/// A verified message.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A verified message. Its `Debug` output shows the length of the body, never the body.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Signed {
     /// The signed `to:` value.
     pub to: String,
@@ -81,6 +96,16 @@ pub struct Signed {
     pub body: String,
     /// The signature creation time, in seconds since the epoch.
     pub created: i64,
+}
+
+impl std::fmt::Debug for Signed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Signed")
+            .field("to", &self.to)
+            .field("body_len", &self.body.len())
+            .field("created", &self.created)
+            .finish()
+    }
 }
 
 impl SigningKey {
@@ -135,9 +160,8 @@ pub fn verify(text: &str, key: &SigningKey, now: i64) -> Result<Signed, Refusal>
     if created < signer.created {
         return Err(Refusal::BadSignature);
     }
-    if key.expired(now) || signer.expired(now) {
-        return Err(Refusal::KeyExpired);
-    }
+    key.primary_signer().usable(created, now)?;
+    signer.usable(created, now)?;
     let (to, body) = envelope(&message.signed_text())?;
     Ok(Signed { to, body, created })
 }
@@ -199,13 +223,12 @@ struct Signer {
 }
 
 impl Signer {
-    fn expired(&self, now: i64) -> bool {
-        self.expires.is_some_and(|end| now >= end)
-    }
-
     /// Whether the key may have made a signature at `created`, seen at `now`.
-    fn usable(&self, _created: i64, _now: i64) -> Result<(), Refusal> {
-        Ok(())
+    fn usable(&self, created: i64, now: i64) -> Result<(), Refusal> {
+        match self.expires {
+            Some(end) if created >= end || now >= end => Err(Refusal::KeyExpired),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -214,47 +237,57 @@ impl SigningKey {
     fn signer(&self, message: &CleartextSignedMessage) -> Option<Signer> {
         let cert = &self.cert;
         if message.verify(&cert.primary_key).is_ok() {
-            let sigs = cert
-                .details
-                .users
-                .iter()
-                .flat_map(|user| user.signatures.iter())
-                .chain(cert.details.direct_signatures.iter());
-            return Some(signer_of(
-                sigs,
-                i64::from(cert.primary_key.created_at().as_secs()),
-            ));
+            return Some(self.primary_signer());
         }
         cert.public_subkeys.iter().find_map(|subkey| {
             message.verify(&subkey.key).ok().map(|_| {
                 signer_of(
                     subkey.signatures.iter(),
+                    &cert.primary_key,
                     i64::from(subkey.key.created_at().as_secs()),
                 )
             })
         })
     }
 
-    /// Whether the primary key is expired at `now`.
-    fn expired(&self, now: i64) -> bool {
-        let sigs = self
-            .cert
+    /// What the self-signatures of the primary key say about it.
+    fn primary_signer(&self) -> Signer {
+        let cert = &self.cert;
+        let sigs = cert
             .details
             .users
             .iter()
             .flat_map(|user| user.signatures.iter())
-            .chain(self.cert.details.direct_signatures.iter());
+            .chain(cert.details.direct_signatures.iter());
         signer_of(
             sigs,
-            i64::from(self.cert.primary_key.created_at().as_secs()),
+            &cert.primary_key,
+            i64::from(cert.primary_key.created_at().as_secs()),
         )
-        .expired(now)
     }
 }
 
-/// What the newest self-signature among `sigs` says about the key: whether it may sign and when it ends.
-fn signer_of<'a>(sigs: impl Iterator<Item = &'a Signature>, created: i64) -> Signer {
-    let sigs: Vec<&Signature> = sigs.collect();
+/// Whether the primary key made this signature. An exported key can carry certifications by other keys; they say nothing about this
+/// key's expiry or use. A signature with no issuer fingerprint is matched by key id, and one with neither is not the key's own.
+fn made_by(sig: &Signature, primary: &impl KeyDetails) -> bool {
+    let fingerprints = sig.issuer_fingerprint();
+    if fingerprints.is_empty() {
+        sig.issuer_key_id()
+            .iter()
+            .any(|id| **id == primary.legacy_key_id())
+    } else {
+        fingerprints.iter().any(|fp| **fp == primary.fingerprint())
+    }
+}
+
+/// What the newest self-signature among `sigs` says about the key: whether it may sign and when it ends. Only signatures made by
+/// `primary` count.
+fn signer_of<'a>(
+    sigs: impl Iterator<Item = &'a Signature>,
+    primary: &impl KeyDetails,
+    created: i64,
+) -> Signer {
+    let sigs: Vec<&Signature> = sigs.filter(|sig| made_by(sig, primary)).collect();
     let usable: Vec<&Signature> = sigs
         .iter()
         .copied()
@@ -275,7 +308,7 @@ fn signer_of<'a>(sigs: impl Iterator<Item = &'a Signature>, created: i64) -> Sig
     let newest = usable
         .iter()
         .max_by_key(|sig| sig.created().map(|time| time.as_secs()));
-    let may_sign = usable.iter().any(|sig| sig.key_flags().sign());
+    let may_sign = newest.is_some_and(|sig| sig.key_flags().sign());
     let expires = newest
         .and_then(|sig| sig.key_expiration_time())
         .map(|after| after.as_secs())
@@ -310,6 +343,8 @@ pub fn check_fresh(
     skew: i64,
 ) -> Result<(), Refusal> {
     let not_before = match since {
+        // no window never means unlimited
+        Since::Window(window) if window <= 0 => return Err(Refusal::TooOld),
         Since::Window(window) => now.saturating_sub(window),
         Since::Issued(at) => at,
     };
@@ -325,17 +360,46 @@ pub fn check_fresh(
 }
 
 /// The memory of the signatures that were accepted, so a signed prompt cannot be pasted again within its window.
-#[derive(Debug, Default)]
-pub struct Replay {}
+#[derive(Debug)]
+pub struct Replay {
+    max: usize,
+    hasher: RandomState,
+    /// (sender, creation time, keyed hash of room and body) and the last second the entry is needed.
+    seen: HashMap<(String, i64, u64), i64>,
+}
 
 impl Replay {
     /// A memory of at most `max` signatures.
-    pub fn new(_max: usize) -> Self {
-        Self {}
+    pub fn new(max: usize) -> Self {
+        Self {
+            max,
+            hasher: RandomState::new(),
+            seen: HashMap::new(),
+        }
     }
 
-    /// Accept a signed message from `jid` once. It is remembered until `created + window` seconds.
-    pub fn admit(&mut self, _jid: &str, _signed: &Signed, _now: i64, _window: i64) -> Result<(), Refusal> {
+    /// Accept a signed message from `jid` once. It is remembered until `created + window` seconds, the time after which the
+    /// freshness check refuses it anyway. A full memory refuses, so nothing is accepted without a record.
+    pub fn admit(
+        &mut self,
+        jid: &str,
+        signed: &Signed,
+        now: i64,
+        window: i64,
+    ) -> Result<(), Refusal> {
+        self.seen.retain(|_, until| *until >= now);
+        let key = (
+            jid.to_owned(),
+            signed.created,
+            self.hasher.hash_one((&signed.to, &signed.body)),
+        );
+        if self.seen.contains_key(&key) {
+            return Err(Refusal::Replayed);
+        }
+        if self.seen.len() >= self.max {
+            return Err(Refusal::TooMany);
+        }
+        self.seen.insert(key, signed.created.saturating_add(window));
         Ok(())
     }
 }
@@ -343,7 +407,7 @@ impl Replay {
 /// The text for the model: the marker line for `jid`, then the body. `jid` is the bound JID of the configuration, never text from
 /// the message.
 pub fn render(jid: &str, signed: &Signed) -> String {
-    format!("{}\n{}", marker(jid), signed.body)
+    format!("{}\n{}", marker(jid), neutralise(&signed.body))
 }
 
 /// The keys of the configuration, one per JID.
@@ -409,20 +473,45 @@ pub fn marker(jid: &str) -> String {
     format!("{MARKER_START} {jid}]")
 }
 
-/// Make text that looks like the marker harmless, so only the agent can add one.
+/// Make text that looks like the marker harmless, so only the agent can add one. A `[` (or the fullwidth `［`) followed by `signed by`
+/// is changed to `(`, whatever the case and whatever white space or zero-width characters sit between the letters. A look-alike letter
+/// from another script is not caught; the marker is the first line of the prompt, and a body never is.
 pub fn neutralise(text: &str) -> String {
-    let lower = text.to_ascii_lowercase();
+    let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    while let Some(found) = lower[at..].find(MARKER_START) {
-        let start = at + found;
-        out.push_str(&text[at..start]);
-        out.push('(');
-        out.push_str(&text[start + 1..start + MARKER_START.len()]);
-        at = start + MARKER_START.len();
+    for (at, c) in chars.iter().enumerate() {
+        if matches!(c, '[' | '\u{ff3b}') && starts_marker(&chars[at + 1..]) {
+            out.push('(');
+        } else {
+            out.push(*c);
+        }
     }
-    out.push_str(&text[at..]);
     out
+}
+
+/// White space, and characters that show nothing: soft hyphen, zero-width space, joiners, direction marks, word joiner, BOM.
+fn is_blank(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(c, '\u{ad}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}')
+}
+
+/// Whether the letters `signedby` follow, in any case, with blanks allowed anywhere between them.
+fn starts_marker(rest: &[char]) -> bool {
+    let mut wanted = "signedby".chars();
+    let mut next = wanted.next();
+    for c in rest {
+        let Some(letter) = next else {
+            return true;
+        };
+        if is_blank(*c) {
+            continue;
+        }
+        if c.to_ascii_lowercase() != letter {
+            return false;
+        }
+        next = wanted.next();
+    }
+    next.is_none()
 }
 
 #[cfg(test)]
