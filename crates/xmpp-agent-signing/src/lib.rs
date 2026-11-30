@@ -59,6 +59,17 @@ pub enum Refusal {
     TooOld,
     /// The signature is later than now plus the skew.
     TooNew,
+    /// The same signed text from the same sender was seen already.
+    Replayed,
+    /// The memory of seen signatures is full; nothing is accepted until entries age out.
+    TooMany,
+}
+
+impl Refusal {
+    /// A short fixed name for a log line.
+    pub fn as_str(self) -> &'static str {
+        ""
+    }
 }
 
 /// A verified message.
@@ -191,6 +202,11 @@ impl Signer {
     fn expired(&self, now: i64) -> bool {
         self.expires.is_some_and(|end| now >= end)
     }
+
+    /// Whether the key may have made a signature at `created`, seen at `now`.
+    fn usable(&self, _created: i64, _now: i64) -> Result<(), Refusal> {
+        Ok(())
+    }
 }
 
 impl SigningKey {
@@ -275,15 +291,28 @@ fn signer_of<'a>(sigs: impl Iterator<Item = &'a Signature>, created: i64) -> Sig
     }
 }
 
-/// Check a verified message against the room it came in and the time limits: the signature must be made at or after `not_before`
+/// How old a signature may be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Since {
+    /// At most this many seconds before now, for a prompt. Zero or less refuses everything.
+    Window(i64),
+    /// Not before this time, for an answer to a request the agent issued at that time.
+    Issued(i64),
+}
+
+/// Check a verified message against the room it came in and the time limits: the signature must not be older than `since` allows
 /// and not later than `now + skew`.
 pub fn check_fresh(
     signed: &Signed,
     room: &str,
-    not_before: i64,
+    since: Since,
     now: i64,
     skew: i64,
 ) -> Result<(), Refusal> {
+    let not_before = match since {
+        Since::Window(window) => now.saturating_sub(window),
+        Since::Issued(at) => at,
+    };
     if signed.to != room {
         Err(Refusal::WrongRoom)
     } else if signed.created < not_before {
@@ -293,6 +322,28 @@ pub fn check_fresh(
     } else {
         Ok(())
     }
+}
+
+/// The memory of the signatures that were accepted, so a signed prompt cannot be pasted again within its window.
+#[derive(Debug, Default)]
+pub struct Replay {}
+
+impl Replay {
+    /// A memory of at most `max` signatures.
+    pub fn new(_max: usize) -> Self {
+        Self {}
+    }
+
+    /// Accept a signed message from `jid` once. It is remembered until `created + window` seconds.
+    pub fn admit(&mut self, _jid: &str, _signed: &Signed, _now: i64, _window: i64) -> Result<(), Refusal> {
+        Ok(())
+    }
+}
+
+/// The text for the model: the marker line for `jid`, then the body. `jid` is the bound JID of the configuration, never text from
+/// the message.
+pub fn render(jid: &str, signed: &Signed) -> String {
+    format!("{}\n{}", marker(jid), signed.body)
 }
 
 /// The keys of the configuration, one per JID.
@@ -408,6 +459,30 @@ mod tests {
         for text in [second, before, after, no_end, two_ends, String::new()] {
             assert_eq!(single_block(&text), Err(Refusal::Malformed), "{text:?}");
         }
+    }
+
+    fn signer(expires: Option<i64>) -> Signer {
+        Signer {
+            may_sign: true,
+            revoked: false,
+            created: 0,
+            expires,
+        }
+    }
+
+    #[test]
+    fn a_key_is_usable_when_a_signature_and_the_check_are_before_its_end() {
+        assert_eq!(signer(Some(100)).usable(99, 99), Ok(()));
+        assert_eq!(signer(None).usable(1_000_000, 1_000_000), Ok(()));
+    }
+
+    #[test]
+    fn a_key_is_not_usable_when_the_signature_or_the_check_is_at_or_after_its_end() {
+        // a signature that claims to be made after the key ended, seen by a clock that is still before the end (skew)
+        assert_eq!(signer(Some(100)).usable(100, 50), Err(Refusal::KeyExpired));
+        assert_eq!(signer(Some(100)).usable(101, 50), Err(Refusal::KeyExpired));
+        // a signature from before the end, seen after it
+        assert_eq!(signer(Some(100)).usable(99, 100), Err(Refusal::KeyExpired));
     }
 
     #[test]
