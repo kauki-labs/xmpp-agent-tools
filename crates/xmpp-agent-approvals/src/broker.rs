@@ -926,14 +926,15 @@ fn parse_choice(text: &str) -> Option<(Choice, &str)> {
 }
 
 /// The `#id` that a reply names, if it has one: `#a1 1` names `a1`.
-pub fn answer_id(_text: &str) -> Option<&str> {
-    None
+pub fn answer_id(text: &str) -> Option<&str> {
+    split_id(text).0
 }
 
 /// Whether the text is shaped like an answer to a request, with or without a `#id`: a choice word (1, 2, 3, yes, no, deny, ...) or
 /// the numbers that answer a question. It decides nothing and changes nothing.
-pub fn shaped_like_answer(_text: &str) -> bool {
-    false
+pub fn shaped_like_answer(text: &str) -> bool {
+    let (_, body) = split_id(text);
+    parse_choice(body).is_some() || parse_numbers(strip(body)).is_some()
 }
 
 /// The `#id` of a reply and the rest of the text.
