@@ -78,14 +78,17 @@ pub(crate) fn check_target(host: &str) -> Result<(), String> {
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || "/@?#[]".contains(c))
     {
-        return Err("the server name is empty or holds a space, control character or delimiter".into());
+        return Err(
+            "the server name is empty or holds a space, control character or delimiter".into(),
+        );
     }
     Ok(())
 }
 
 /// The refusal inside an `io::Error` made by [`tunnel`], if that is what it holds.
 pub(crate) fn refusal(e: &io::Error) -> Option<&ProxyRefused> {
-    e.get_ref().and_then(|inner| inner.downcast_ref::<ProxyRefused>())
+    e.get_ref()
+        .and_then(|inner| inner.downcast_ref::<ProxyRefused>())
 }
 
 /// Send `CONNECT host:port` over `io` and read the answer up to its blank line. After a 200 the stream carries the tunnel and
@@ -171,9 +174,12 @@ impl ServerConnector for ProxyServerConnector {
             tunnel(&mut tcp, &self.target.0, self.target.1).await?;
             Ok::<_, io::Error>(tcp)
         };
-        let tcp = timeout(STEP_TIMEOUT, open)
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the proxy did not open the tunnel in time"))??;
+        let tcp = timeout(STEP_TIMEOUT, open).await.map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the proxy did not open the tunnel in time",
+            )
+        })??;
         // the handshake and the certificate check run end to end with the server, against the JID's domain
         let (tls, channel_binding) = establish_tls_connection(tcp, jid.domain().as_str()).await?;
         Ok((

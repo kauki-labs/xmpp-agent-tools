@@ -32,19 +32,13 @@ pub type Connector = Box<dyn FnMut(Option<String>, oneshot::Sender<Connection>) 
 /// Set when a connection was handed out, cleared by the owner once the stream reports a session (`Reset` or `Resumed`).
 pub type Unconfirmed = Arc<AtomicBool>;
 
-async fn login<S: ServerConnector>(
+async fn login<S: ServerConnector + Sync>(
     server: &S,
     jid: &Jid,
     password: &str,
     timeouts: Timeouts,
     hide_sm: bool,
-) -> Result<
-    (
-        StreamFeatures,
-        XmppStream<S::Stream>,
-    ),
-    XmppError,
-> {
+) -> Result<(StreamFeatures, XmppStream<S::Stream>), XmppError> {
     let username = jid.node().ok_or(XmppError::InvalidState)?.as_str();
     let (stream, channel_binding) = server.connect(jid, ns::JABBER_CLIENT, timeouts).await?;
     let (features, stream) = stream.recv_features().await?;
@@ -65,7 +59,7 @@ async fn login<S: ServerConnector>(
     Ok((features, stream))
 }
 
-pub fn connector<S: ServerConnector>(
+pub fn connector<S: ServerConnector + Sync>(
     server: S,
     jid: Jid,
     password: String,

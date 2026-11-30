@@ -130,7 +130,8 @@ impl XmppClient {
         let proxy = crate::proxy::parse_proxy(proxy).map_err(Error::InvalidArgument)?;
         let Some((host, _)) = &cfg.server else {
             return Err(Error::InvalidArgument(
-                "a proxy needs an explicit server host and port: no SRV lookup runs through it".into(),
+                "a proxy needs an explicit server host and port: no SRV lookup runs through it"
+                    .into(),
             ));
         };
         crate::proxy::check_target(host).map_err(Error::InvalidArgument)?;
