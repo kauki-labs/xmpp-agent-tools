@@ -587,10 +587,13 @@ fn one_sender_filling_the_memory_does_not_lock_another_sender_out() {
 fn an_entry_is_forgotten_after_its_window_and_the_memory_of_a_sender_is_bounded() {
     let mut replay = Replay::new(2);
     assert_eq!(replay.admit("a@x", &signed(T0, ROOM), T0, 300), Ok(()));
-    assert_eq!(replay.admit("a@x", &signed(T0 + 1, ROOM), T0, 300), Ok(()));
+    assert_eq!(
+        replay.admit("a@x", &signed(T0, "two@rooms.example"), T0, 300),
+        Ok(())
+    );
     // full: a third one is refused, not accepted without a record
     assert_eq!(
-        replay.admit("a@x", &signed(T0 + 2, ROOM), T0, 300),
+        replay.admit("a@x", &signed(T0, "three@rooms.example"), T0, 300),
         Err(Refusal::TooMany)
     );
     // an entry lives until created + window (inclusive), then it is purged and there is room again
