@@ -118,6 +118,17 @@ pub struct XmppClient {
 }
 
 impl XmppClient {
+    /// [`XmppClient::connect`] through an HTTP CONNECT proxy, named `HOST:PORT` or `http://HOST:PORT`. A proxy needs an explicit
+    /// `cfg.server`: the proxy resolves the name, and no SRV lookup runs here. A bad proxy or a missing server is refused before
+    /// any connection.
+    pub async fn connect_via(
+        cfg: Config,
+        proxy: &str,
+    ) -> Result<(XmppClient, mpsc::Receiver<Event>), Error> {
+        let _ = (cfg, proxy);
+        Err(Error::InvalidArgument("not implemented".into()))
+    }
+
     /// Connect, log in and bind. The receiver must be read: a full channel stalls the connection.
     pub async fn connect(cfg: Config) -> Result<(XmppClient, mpsc::Receiver<Event>), Error> {
         let _ = rustls::crypto::ring::default_provider().install_default();

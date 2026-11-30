@@ -620,3 +620,114 @@ async fn a_certificate_from_an_untrusted_ca_does_not_connect() {
     let _ = fs::remove_dir_all(&pki);
     pass("a certificate from a CA outside SSL_CERT_FILE is refused");
 }
+
+/// An HTTP CONNECT proxy in front of the server: records each request head, answers `status`, and (for 200) tunnels to the
+/// server's c2s port whatever name the client asked for.
+struct ConnectProxy {
+    port: u16,
+    heads: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl ConnectProxy {
+    async fn start(upstream: u16, status: u16) -> ConnectProxy {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let heads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = heads.clone();
+        tokio::spawn(async move {
+            while let Ok((mut down, _)) = listener.accept().await {
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        match down.read(&mut byte).await {
+                            Ok(1) => head.push(byte[0]),
+                            _ => return,
+                        }
+                    }
+                    seen.lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&head).into_owned());
+                    if status != 200 {
+                        let _ = down
+                            .write_all(format!("HTTP/1.1 {status} No\r\n\r\n").as_bytes())
+                            .await;
+                        return;
+                    }
+                    if let Ok(mut up) = tokio::net::TcpStream::connect(("127.0.0.1", upstream)).await {
+                        let _ = down.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await;
+                        let _ = tokio::io::copy_bidirectional(&mut down, &mut up).await;
+                    }
+                });
+            }
+        });
+        ConnectProxy { port, heads }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connection_through_a_connect_proxy_reaches_the_server() {
+    let name = "a_connection_through_a_connect_proxy_reaches_the_server";
+    let Some(server) = new_server(name) else {
+        return;
+    };
+    let proxy = ConnectProxy::start(server.c2s, 200).await;
+    // `xmpp.invalid` never resolves: only the proxy can know where it leads, so a connection made by this process alone
+    // (or a DNS lookup here) cannot succeed. The certificate is still checked against the JID's domain, `localhost`.
+    let cfg = Config {
+        jid: "alice@localhost".into(),
+        password: "pw-alice".into(),
+        server: Some(("xmpp.invalid".into(), 5223)),
+    };
+    let (alice, _events) = XmppClient::connect_via(cfg, &format!("127.0.0.1:{}", proxy.port))
+        .await
+        .unwrap_or_else(|e| panic!("connect through the proxy: {e}"));
+    let (_bob, mut bob_events) = connect(server.c2s, "bob").await;
+    alice.send_chat("bob@localhost", "through the tunnel").await.unwrap();
+    expect(&mut bob_events, "the message arrives", 10, |ev| match ev {
+        Event::Chat { body, .. } if body == "through the tunnel" => Some(()),
+        _ => None,
+    })
+    .await;
+    let heads = proxy.heads.lock().unwrap().clone();
+    assert_eq!(heads.len(), 1, "{heads:?}");
+    assert_eq!(
+        heads[0],
+        "CONNECT xmpp.invalid:5223 HTTP/1.1\r\nHost: xmpp.invalid:5223\r\n\r\n"
+    );
+    assert!(!heads[0].contains("pw-alice"), "the password never goes to the proxy in the clear");
+    pass("a connection through an HTTP CONNECT proxy logs in and exchanges messages");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_proxy_that_refuses_the_connect_ends_the_login_at_once() {
+    let name = "a_proxy_that_refuses_the_connect_ends_the_login_at_once";
+    let Some(server) = new_server(name) else {
+        return;
+    };
+    let proxy = ConnectProxy::start(server.c2s, 403).await;
+    let cfg = Config {
+        jid: "alice@localhost".into(),
+        password: "pw-alice".into(),
+        server: Some(("chat.example.org".into(), 5223)),
+    };
+    let started = Instant::now();
+    let err = XmppClient::connect_via(cfg, &format!("127.0.0.1:{}", proxy.port))
+        .await
+        .err()
+        .expect("a refused CONNECT must not connect");
+    match &err {
+        xmpp_agent_xmpp::Error::Server(m) => assert!(m.contains("403"), "{m}"),
+        other => panic!("expected Error::Server, got {other:?}"),
+    }
+    assert!(!err.to_string().contains("pw-alice"), "{err}");
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(proxy.heads.lock().unwrap().len(), 1, "a refusal is not retried");
+    pass("a proxy that answers 403 fails the connect quickly, once");
+}
