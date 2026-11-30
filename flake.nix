@@ -67,6 +67,10 @@
               package = xat.rightsPackage;
               module = inputs.self.nixosModules.xmpp-agent-rights;
             }
+            // import ./nix/packages-check.nix {
+              inherit pkgs;
+              packages = config.packages;
+            }
             // {
               fmt = config.treefmt.build.check inputs.self;
             };
