@@ -1747,11 +1747,21 @@ mod aims {
     }
 
     fn tool(broker: &mut Broker) -> String {
-        broker.submit(CTX, "Bash", &json!({"command": "x"}), "tu").unwrap().request.unwrap().request_id
+        broker
+            .submit(CTX, "Bash", &json!({"command": "x"}), "tu")
+            .unwrap()
+            .request
+            .unwrap()
+            .request_id
     }
 
     fn asked(broker: &mut Broker) -> String {
-        broker.submit_question(CTX, &question(), "tq").unwrap().request.unwrap().request_id
+        broker
+            .submit_question(CTX, &question(), "tq")
+            .unwrap()
+            .request
+            .unwrap()
+            .request_id
     }
 
     #[test]
@@ -1759,8 +1769,16 @@ mod aims {
         let (mut broker, _) = make();
         let id = tool(&mut broker);
         for text in ["1", "2", "3", "yes", "No", "deny", "  y  ", "ok"] {
-            assert_eq!(broker.aims_at(CTX, text), Aims::Request(id.clone()), "{text:?}");
-            assert_eq!(broker.aims_at(CTX, &format!("#{id} {text}")), Aims::Request(id.clone()), "{text:?}");
+            assert_eq!(
+                broker.aims_at(CTX, text),
+                Aims::Request(id.clone()),
+                "{text:?}"
+            );
+            assert_eq!(
+                broker.aims_at(CTX, &format!("#{id} {text}")),
+                Aims::Request(id.clone()),
+                "{text:?}"
+            );
         }
     }
 
@@ -1780,9 +1798,16 @@ mod aims {
         let (mut broker, _) = make();
         let id = asked(&mut broker);
         for text in ["use postgres", "1", "2", "yes", "Which color? Red", "10"] {
-            assert_eq!(broker.aims_at(CTX, text), Aims::Request(id.clone()), "{text:?}");
+            assert_eq!(
+                broker.aims_at(CTX, text),
+                Aims::Request(id.clone()),
+                "{text:?}"
+            );
         }
-        assert_eq!(broker.aims_at(CTX, &format!("#{id} use postgres")), Aims::Request(id.clone()));
+        assert_eq!(
+            broker.aims_at(CTX, &format!("#{id} use postgres")),
+            Aims::Request(id.clone())
+        );
         for text in ["", "   "] {
             assert_eq!(broker.aims_at(CTX, text), Aims::Nothing, "{text:?}");
         }
@@ -1794,7 +1819,10 @@ mod aims {
         assert_eq!(broker.aims_at(CTX, "1"), Aims::Nothing);
         let id = tool(&mut broker);
         assert_eq!(broker.aims_at("elsewhere#t9", "1"), Aims::Nothing);
-        assert_eq!(broker.aims_at("elsewhere#t9", &format!("#{id} 1")), Aims::Nothing);
+        assert_eq!(
+            broker.aims_at("elsewhere#t9", &format!("#{id} 1")),
+            Aims::Nothing
+        );
     }
 
     #[test]
@@ -1802,9 +1830,18 @@ mod aims {
         let (mut broker, _) = make();
         let first = tool(&mut broker);
         let second = asked(&mut broker);
-        assert_eq!(broker.aims_at(CTX, &format!("#{first} 1")), Aims::Request(first.clone()));
-        assert_eq!(broker.aims_at(CTX, &format!("#{second} use postgres")), Aims::Request(second));
-        assert_eq!(broker.aims_at(CTX, "1"), Aims::Ambiguous);
+        assert_eq!(
+            broker.aims_at(CTX, &format!("#{first} 1")),
+            Aims::Request(first.clone())
+        );
+        assert_eq!(
+            broker.aims_at(CTX, &format!("#{second} use postgres")),
+            Aims::Request(second)
+        );
+        // a choice word (not a number) and several numbers (not a choice) are each enough to be an answer that names nobody
+        for text in ["1", "yes", "deny", "1 2"] {
+            assert_eq!(broker.aims_at(CTX, text), Aims::Ambiguous, "{text:?}");
+        }
         assert_eq!(broker.aims_at(CTX, "hello"), Aims::Nothing);
         assert_eq!(broker.aims_at(CTX, "#zz9 1"), Aims::Nothing);
     }
@@ -1819,7 +1856,12 @@ mod aims {
             assert_eq!(broker.pending(None).len(), before, "{text:?}");
             let reply = broker.handle_reply(ME, CTX, text);
             let decided = matches!(reply.kind, ReplyKind::Decided | ReplyKind::Next);
-            assert_eq!(aimed == Aims::Request(id.clone()), decided, "{text:?}: {:?}", reply.kind);
+            assert_eq!(
+                aimed == Aims::Request(id.clone()),
+                decided,
+                "{text:?}: {:?}",
+                reply.kind
+            );
             if decided {
                 break;
             }

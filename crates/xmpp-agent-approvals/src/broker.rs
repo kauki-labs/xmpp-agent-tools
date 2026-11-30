@@ -431,8 +431,35 @@ impl Broker {
     }
 
     /// What `text` would answer in `context`, by the same rules as `handle_reply` and without answering it or checking who sent it.
-    pub fn aims_at(&self, _context: &str, _text: &str) -> Aims {
-        Aims::Nothing
+    pub fn aims_at(&self, context: &str, text: &str) -> Aims {
+        let (rid, body) = split_id(text);
+        let in_context: Vec<&State> = self
+            .pending
+            .iter()
+            .filter(|state| state.request.context == context)
+            .collect();
+        let state = match rid {
+            Some(rid) => match in_context
+                .iter()
+                .find(|state| state.request.request_id == rid)
+            {
+                Some(state) => *state,
+                None => return Aims::Nothing,
+            },
+            None => match in_context.as_slice() {
+                [] => return Aims::Nothing,
+                [only] => *only,
+                _ if parse_choice(body).is_none() && parse_numbers(strip(body)).is_none() => {
+                    return Aims::Nothing;
+                }
+                _ => return Aims::Ambiguous,
+            },
+        };
+        if looks_like_answer(state, body) {
+            Aims::Request(state.request.request_id.clone())
+        } else {
+            Aims::Nothing
+        }
     }
 
     /// A chat message that may answer a pending request.
