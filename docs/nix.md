@@ -1,0 +1,128 @@
+# Run xmpp-agent from a Nix flake
+
+The flake exports the binaries and two modules, one for NixOS and one for nix-darwin. Both render `agent.toml` from typed options
+and share one option set (`nix/agent-options.nix`), so they cannot drift.
+
+| Output | What |
+| --- | --- |
+| `packages.<system>.xmpp-agent` | The `xmpp-agent` binary. `nix run .#xmpp-agent -- --config agent.toml`. |
+| `packages.<system>.xmpp-agent-provision` | The `xmpp-agent-provision` binary (creates bot accounts). |
+| `nixosModules.xmpp-agent` | A hardened systemd unit. The password is a systemd credential. |
+| `darwinModules.xmpp-agent` | A launchd user agent. The plist holds paths only. |
+
+Both packages build for `x86_64-linux`, `aarch64-linux`, `x86_64-darwin` and `aarch64-darwin`.
+
+## Secrets
+
+No option takes a secret. `passwordFile` is an absolute path to a file that you create out of band; the module never reads it and
+never copies it into the Nix store. A path inside the store, or a relative path, is refused when the configuration is evaluated.
+Write the password with mode 0400 for the user that runs the agent (on NixOS the unit loads the file as a credential, so root may
+own it).
+
+The agent's config parser refuses unknown keys, so a password put in the rendered file would stop the start, not be ignored.
+
+## Model login
+
+The coding agent is not bundled: `agentCommand` takes a package or a path, and the default (`null`) starts `claude-agent-acp` from the
+`PATH`. That agent needs its own model login on the machine that runs it. Log in once as the user that runs the service; the login
+lives in that user's home. On NixOS the default is a transient user whose home is `/var/lib/xmpp-agent`; set `user` to run as an
+existing user instead. On macOS the launchd user agent runs as the logged-in user, so the login you already have applies.
+
+## Options
+
+| Option | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `enable` | bool | `false` | Turn the module on. |
+| `package` | package | the flake's `xmpp-agent` | The binary. |
+| `jid` | string | required | Bare JID of the agent's account. |
+| `passwordFile` | string | required | Path to the password file, outside the store. |
+| `serverHost`, `serverPort` | string, port | `null` | XMPP server. The agent's own defaults when `null`. |
+| `agentCommand`, `agentArgs` | package or string, list | `null`, `[]` | The coding agent and its arguments. |
+| `cwd` | string | required | Working directory of the coding agent. It must exist. |
+| `allowed`, `approvers` | list of JIDs | `[]` | Who may talk to the agent, who may approve tool use. |
+| `approvalTimeoutSecs` | int, 1 to 86400 | `null` | Seconds an approval waits. |
+| `logPath` | string | `null` | The agent's operational log. |
+| `chat`, `joinRooms` | `dm` or `rooms`, list | `null`, `[]` | Where the agent talks to people. |
+| `signing.keys` | JID to key file | `{}` | OpenPGP public keys per JID; signing is off while empty. See [signed-messages.md](signed-messages.md). |
+| `signing.windowSecs`, `signing.skewSecs` | int, 1 to 3600 and 1 to 300 | `null` | Signature freshness window and clock skew, in seconds. |
+| `signing.requireSignedApprovals`, `signing.requireSignedPrompts` | bool | `null` (off) | Refuse unsigned approvals or prompts. |
+| `directory.document` | string | `null` | The directory document (a file or an https URL). |
+| `metricsListen` | string | `null` | Address of the metrics endpoint; off when `null`. |
+| `user` (NixOS only) | string | `null` | Run as this user instead of a transient one. |
+| `outputPath` (macOS only) | string | `null` | File for the process's stdout and stderr. |
+
+A `null` option is left out of the file, so the agent's own default applies. The keys and their defaults are in
+[session-loop.md](session-loop.md#config).
+
+## Example: NixOS
+
+```nix
+{
+  inputs.xmpp-agent-tools.url = "github:kauki-labs/xmpp-agent-tools";
+
+  outputs = { nixpkgs, xmpp-agent-tools, ... }: {
+    nixosConfigurations.host = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        xmpp-agent-tools.nixosModules.xmpp-agent
+        {
+          services.xmpp-agent = {
+            enable = true;
+            jid = "agent@chat.example.org";
+            passwordFile = "/run/secrets/xmpp-agent-password";
+            allowed = [ "alice@chat.example.org" ];
+            approvers = [ "alice@chat.example.org" ];
+            cwd = "/var/lib/xmpp-agent/work";
+            logPath = "/var/log/xmpp-agent/agent.log";
+          };
+        }
+      ];
+    };
+  };
+}
+```
+
+## Example: macOS
+
+```nix
+{
+  inputs.xmpp-agent-tools.url = "github:kauki-labs/xmpp-agent-tools";
+
+  outputs = { darwin, xmpp-agent-tools, ... }: {
+    darwinConfigurations.mac = darwin.lib.darwinSystem {
+      system = "aarch64-darwin";
+      modules = [
+        xmpp-agent-tools.darwinModules.xmpp-agent
+        {
+          services.xmpp-agent = {
+            enable = true;
+            jid = "agent@chat.example.org";
+            passwordFile = "/Users/user/.config/xmpp-agent/password";
+            allowed = [ "alice@chat.example.org" ];
+            approvers = [ "alice@chat.example.org" ];
+            cwd = "/Users/user/work";
+            logPath = "/Users/user/Library/Logs/xmpp-agent.log";
+            outputPath = "/Users/user/Library/Logs/xmpp-agent.out";
+          };
+        }
+      ];
+    };
+  };
+}
+```
+
+## Check it
+
+1. The flake's own checks run `--check-config` against the rendered file with a placeholder password. On a host, find the file in the
+   unit (`systemctl cat xmpp-agent` on NixOS, the argument after `--config` in the plist on macOS) and run
+   `XAT_PASSWORD_FILE=<your password file> xmpp-agent --check-config --config <that file>`. It prints `config ok` and exits 0.
+2. Send the agent a message from an `allowed` JID and send `/status`. A client that keeps slash commands for itself (Gajim) needs
+   `!status` or `//status` instead; the agent takes all three prefixes.
+
+## Not covered
+
+The rights service has its own module, `nixosModules.xmpp-agent-rights`. A microVM or container wrapper, and a module that creates the
+XMPP account, are out of scope: create the account with `xmpp-agent-provision` and put the password in the file yourself.
+
+The darwin module is checked by evaluation against a stand-in for nix-darwin's `launchd.user.agents` option; it has not been run on a Mac
+by CI.
