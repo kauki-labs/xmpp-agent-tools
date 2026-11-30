@@ -103,7 +103,9 @@ let
     serverHost = "chat.example.org";
     xmppProxy = "127.0.0.1:3128";
   };
-  asserted = extra: failed extra != [ ];
+  # A bare NixOS system also fails assertions of its own (no boot loader, no root file system): only this module's count.
+  ours = extra: builtins.filter (a: lib.hasPrefix "xmpp-agent:" a.message) (failed extra);
+  asserted = extra: ours extra != [ ];
   proxyCases = [
     {
       name = "a proxy with a server host is accepted";
@@ -119,7 +121,9 @@ let
     }
     {
       name = "the refusal does not repeat the value";
-      ok = !(lib.hasInfix "s3cret" (messages (proxied // { xmppProxy = "user:s3cret@127.0.0.1:3128"; })));
+      ok = !(lib.hasInfix "s3cret" (
+        builtins.toJSON (map (a: a.message) (ours (proxied // { xmppProxy = "user:s3cret@127.0.0.1:3128"; })))
+      ));
     }
     {
       name = "https and socks are refused";
