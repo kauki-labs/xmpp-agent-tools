@@ -1,0 +1,194 @@
+# The options of the xmpp-agent modules and the agent.toml they render. The NixOS and the darwin module share this file, so the two
+# cannot drift. A secret is never an option: the password is a file the operator names, read at run time.
+{ lib, self }:
+let
+  inherit (lib) mkOption mkEnableOption types;
+  stringList =
+    description: example:
+    mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      inherit example description;
+    };
+in
+{
+  options = pkgs: {
+    enable = mkEnableOption "the xmpp-agent chat client";
+
+    package = mkOption {
+      type = types.package;
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.xmpp-agent;
+      defaultText = lib.literalExpression "xmpp-agent-tools.packages.\${system}.xmpp-agent";
+      description = "The xmpp-agent package.";
+    };
+
+    jid = mkOption {
+      type = types.str;
+      example = "agent@chat.example.org";
+      description = "The bare JID of the agent's account.";
+    };
+
+    passwordFile = mkOption {
+      type = types.str;
+      example = "/run/secrets/xmpp-agent-password";
+      description = ''
+        The file with the account's password. An absolute path outside the Nix store. The module never reads it and
+        never copies it into the store.
+      '';
+    };
+
+    serverHost = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "The XMPP server host. The domain of the JID when null.";
+    };
+
+    serverPort = mkOption {
+      type = types.nullOr types.port;
+      default = null;
+      description = "The XMPP direct-TLS port. The agent's default (5223) when null.";
+    };
+
+    agentCommand = mkOption {
+      type = types.nullOr (types.either types.package types.str);
+      default = null;
+      example = lib.literalExpression "pkgs.claude-agent-acp";
+      description = ''
+        The coding agent to start: a package or a path. Not bundled. When null, the agent starts `claude-agent-acp` from its PATH.
+        The agent process needs its own model login on the machine that runs it.
+      '';
+    };
+
+    agentArgs = stringList "Arguments of the agent command." [ ];
+
+    cwd = mkOption {
+      type = types.str;
+      example = "/var/lib/xmpp-agent/work";
+      description = "The working directory of the coding agent. It must exist.";
+    };
+
+    allowed = stringList "Bare JIDs that may talk to the agent." [ "alice@chat.example.org" ];
+
+    approvers = stringList "Bare JIDs that may approve tool use." [ "alice@chat.example.org" ];
+
+    approvalTimeoutSecs = mkOption {
+      type = types.nullOr types.ints.positive;
+      default = null;
+      description = "Seconds an approval waits for an answer. The agent's default when null.";
+    };
+
+    logPath = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "/var/log/xmpp-agent/agent.log";
+      description = "File for the operational log. None when null.";
+    };
+
+    chat = mkOption {
+      type = types.nullOr (
+        types.enum [
+          "dm"
+          "rooms"
+        ]
+      );
+      default = null;
+      description = "Where the agent talks to people: `dm` or `rooms`. The agent's default (`dm`) when null.";
+    };
+
+    joinRooms = stringList "Bare room JIDs the agent joins when `chat` is `rooms`." [
+      "org_control@rooms.chat.example.org"
+    ];
+
+    signing = {
+      keys = mkOption {
+        type = types.attrsOf types.str;
+        default = { };
+        example = {
+          "alice@chat.example.org" = "/etc/xmpp-agent/alice.pub.asc";
+        };
+        description = "Bare JID to the file with that person's OpenPGP public key. Signing is off while empty.";
+      };
+      windowSecs = mkOption {
+        type = types.nullOr types.ints.positive;
+        default = null;
+        description = "How old a signed message may be, in seconds. The agent's default when null.";
+      };
+      skewSecs = mkOption {
+        type = types.nullOr types.ints.unsigned;
+        default = null;
+        description = "How far ahead of the agent's clock a signature may be, in seconds. The agent's default when null.";
+      };
+      requireSignedApprovals = mkOption {
+        type = types.nullOr types.bool;
+        default = null;
+        description = "Ignore an approval without a valid signature. Off in the agent when null.";
+      };
+      requireSignedPrompts = mkOption {
+        type = types.nullOr types.bool;
+        default = null;
+        description = "Drop a prompt without a valid signature. Off in the agent when null.";
+      };
+    };
+
+    directory.document = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "The directory document the agent's directory tools read: a JSON file path or an https URL.";
+    };
+
+    metricsListen = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "127.0.0.1:9464";
+      description = "Address of the metrics scrape endpoint. Off when null.";
+    };
+  };
+
+  # The agent.toml as data. `passwordPath` is where the password file is when the unit runs. Null values are left out, so the agent's
+  # own defaults stand.
+  settings =
+    cfg: passwordPath:
+    let
+      set = lib.filterAttrs (_: v: v != null && v != [ ] && v != { });
+      signing = set {
+        keys = cfg.signing.keys;
+        window_secs = cfg.signing.windowSecs;
+        skew_secs = cfg.signing.skewSecs;
+        require_signed_approvals = cfg.signing.requireSignedApprovals;
+        require_signed_prompts = cfg.signing.requireSignedPrompts;
+      };
+    in
+    set {
+      jid = cfg.jid;
+      password_file = passwordPath;
+      server_host = cfg.serverHost;
+      server_port = cfg.serverPort;
+      agent_command =
+        if cfg.agentCommand == null then
+          null
+        else if lib.isDerivation cfg.agentCommand then
+          lib.getExe cfg.agentCommand
+        else
+          cfg.agentCommand;
+      agent_args = cfg.agentArgs;
+      cwd = cfg.cwd;
+      allowed = cfg.allowed;
+      approvers = cfg.approvers;
+      approval_timeout_secs = cfg.approvalTimeoutSecs;
+      log_path = cfg.logPath;
+      chat = cfg.chat;
+      join_rooms = cfg.joinRooms;
+      metrics_listen = cfg.metricsListen;
+      inherit signing;
+      directory = set { document = cfg.directory.document; };
+    };
+
+  # Refusals at evaluation time: a secret in the store, a relative path.
+  assertions = cfg: [
+    {
+      assertion =
+        lib.hasPrefix "/" cfg.passwordFile && !(lib.hasPrefix builtins.storeDir cfg.passwordFile);
+      message = "xmpp-agent: passwordFile must be an absolute path outside the Nix store (a password file in the store is world-readable).";
+    }
+  ];
+}
