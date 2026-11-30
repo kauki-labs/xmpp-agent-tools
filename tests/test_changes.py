@@ -21,11 +21,14 @@ class Classify(unittest.TestCase):
             self.assertTrue(changes.classify([path])["code"], path)
 
     def test_workflow_changes_run_the_workflow_lint_only(self):
-        self.assertEqual(changes.classify([".github/workflows/pr.yaml"]), {"code": False, "workflows": True, "rust": False})
+        self.assertEqual(changes.classify([".github/workflows/main.yaml"]), {"code": False, "workflows": True, "rust": False})
         self.assertEqual(changes.classify([".github/CODEOWNERS"]), {"code": False, "workflows": True, "rust": False})
 
+    def test_a_change_to_the_pull_request_workflow_runs_the_rust_job_it_defines(self):
+        self.assertEqual(changes.classify([".github/workflows/pr.yaml"]), {"code": False, "workflows": True, "rust": True})
+
     def test_a_mixed_change_runs_both(self):
-        self.assertEqual(changes.classify([".github/workflows/pr.yaml", "src/a.py"]), {"code": True, "workflows": True, "rust": False})
+        self.assertEqual(changes.classify([".github/workflows/main.yaml", "src/a.py"]), {"code": True, "workflows": True, "rust": False})
 
     def test_an_empty_list_runs_everything(self):
         self.assertEqual(changes.classify([]), {"code": True, "workflows": True, "rust": True})
