@@ -163,12 +163,20 @@ Result for Rust: no. The Prosody interop run was not completed.
 | 3 | `pgp` 0.21.1 (rPGP; MIT or Apache-2.0; pure Rust; Rust 1.88; updated 2026-11-11) verifies `gpg` output | PASS: cleartext signature valid; detached signature valid; the same detached signature over other text refused. |
 | 4 | `sequoia-openpgp` 2.5.0 (LGPL-2.0-or-later; Rust 1.85; updated 2026-11-25) | Not run to the end. Its default backend needs the C library nettle; its pure-Rust backend (`crypto-rust`) refuses to build without the feature `allow-experimental-crypto` ("not considered production ready"). |
 
+What a Gajim signature covers (from `nbxmpp` `create_signcrypt_node` and Gajim `encrypt_message`, not from a capture): XEP-0373
+`<signcrypt>` holds one `<to jid>` (the remote JID; for a group chat the room JID), `<time stamp>`, random padding `<rpad>`
+and the `<payload>` (the body and other child elements). The whole element is signed and encrypted in one OpenPGP message. A
+verifier must therefore check `to` against the room or account it arrived in and `time` against a window (it is the only
+signed timestamp). The legacy plugin (XEP-0027) encrypts messages without signing them (`gnupg.encrypt` with no signer) and
+signs only the presence status, detached, with `jabber:x:signed`.
+
 Consequences:
 - Neither client signs a plain message today. A human who wants to sign uses a tool outside the chat client (for example `gpg
   --clearsign` pasted as the message, or a detached signature in a tag), so the display and the signing step are manual.
   The operator accepted this: signing is optional and additive.
-- A message that Gajim signs with XEP-0373 is also encrypted. The agent could verify it only by holding a secret key to
-  decrypt, which the design does not want. A real Gajim signature was therefore not verified.
+- A message that Gajim signs with XEP-0373 is always also encrypted (to every member's key in a group chat), so humans without
+  OpenPGP cannot read it, which does not fit "others see it as signed by the human". The agent could verify it only by holding a secret key to
+  decrypt, which the design does not want. A real Gajim signature was therefore not captured or verified.
 - rPGP is the candidate for the verify side: permissive licence, no C library, and the vectors passed. Its audit status was not
   checked here.
 
