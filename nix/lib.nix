@@ -28,11 +28,7 @@ in
       cfg =
         (lib.evalModules {
           modules = [
-            {
-              inherit options;
-              inherit config;
-              _module.args.pkgs = pkgs;
-            }
+            { inherit options config; }
           ];
         }).config;
       failed = builtins.filter (a: !a.assertion) ((shared pkgs).assertions cfg);
