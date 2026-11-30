@@ -102,6 +102,40 @@ Rules, in the order they apply to a message of a joined room:
 
 `xmpp-agent` writes no chat states in a room. The live snapshot of the directory tools lists the joined rooms and their occupants.
 
+## Signed messages
+
+A human can sign a message with `gpg --clearsign` (the text is `to: <room JID>` and the message; in a one-to-one chat the target is the
+agent's own bare JID). The rules of the check are in [signed-messages.md](signed-messages.md). Signing is optional: an unsigned message
+from an allowed JID or an approver works as before unless a requirement below is on. The agent never signs.
+
+| Key (`[signing]`) | Env | Meaning |
+| ----------------- | --- | ------- |
+| `keys` (table `jid = "/path"`) | `XAT_SIGNING_KEYS` (`jid=path` pairs, commas or spaces) | The armored public key of each human, in an owner-only file. Only a JID in `allowed` or `approvers`; absolute paths; one key per JID. The files are read at the start: a bad file, a revoked key or a file open to others stops it. |
+| `window_secs` | `XAT_SIGNING_WINDOW_SECS` | A signed prompt may not be older than this. Default 300, 1 to 3600. |
+| `skew_secs` | `XAT_SIGNING_SKEW_SECS` | A signature may be this far ahead of the agent's clock. Default 30, 1 to 300. |
+| `require_signed_approvals` | `XAT_REQUIRE_SIGNED_APPROVALS` | `true` or `false` (default). An approver's answer without a valid signature is ignored and logged. Needs a key for an approver; an approver with no key can then not answer. |
+| `require_signed_prompts` | `XAT_REQUIRE_SIGNED_PROMPTS` | `true` or `false` (default). Text for the model without a valid signature is ignored and logged; `/stop`, `/new`, `/status` and `/help` still work. Needs a key for a JID in `allowed`. Agent accounts (`bot-*`, `sbx-*`) cannot sign, so they can no longer prompt this agent. A signed harness command (for example `/model`) gets no marker line. |
+
+What the loop does with a message that holds a signed block:
+
+- It is checked against the key bound to the sender, the room it came in (or the agent's JID), the creation time of the signature and the
+  memory of signatures seen. A refusal is a log line with the sender and a fixed reason (`bad-signature`, `no-key`, `wrong-room`, `too-old`,
+  `too-new`, `replayed`, `malformed`, `key-expired`, `key-revoked`, `weak-hash`, `approval-without-id`), never the message, and nothing
+  reaches the agent. A bad signature is never treated as unsigned.
+- A signed answer to a request must be made after the agent asked: the agent writes down the time of each request itself, and the
+  id is not needed for this check (a bare `1` answers the one request that waits). A capture from an earlier run, whose ids restarted,
+  is refused (`too-old`).
+- In a room a signed answer must name this agent, like a prompt (`helper: #a1 1`), so one signature cannot answer the requests of two
+  agents that both have `#a1` waiting; an answer without the name is refused (`not-named`), and text that names another agent is
+  chatter for this one. In a one-to-one chat the `to:` line names the agent. An unsigned answer is not affected: it works as before
+  unless `require_signed_approvals` is on.
+- A signature made before this process started is refused (`before-start`). The replay memory is not kept across a restart, and this
+  closes that gap without state: nothing signed before the start counts.
+- With `require_signed_approvals`, the agent asks the broker whether an unsigned text would answer a request (any text answers a
+  question) and ignores it if so (`UnsignedRefused`, `approval`).
+- A valid prompt reaches the model with the line `[signed by <jid>]` first; the JID is the one bound to the key. The loop adds the line,
+  after the check. Text in any message, signed or not, that looks like it is changed so that it cannot pass for it.
+
 ## Metrics
 
 Off by default. Set `metrics_listen` (for example `127.0.0.1:9464`) and the process serves `GET /metrics` there in the Prometheus text

@@ -1,5 +1,6 @@
 //! Settings: a TOML file with environment overrides, validated once at start.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -67,6 +68,15 @@ pub const MAX_ROOM_RATE_LIMIT: u32 = 600;
 pub const DEFAULT_AGENT_TURN_CAP: u32 = 2;
 /// Highest `agent_turn_cap`.
 pub const MAX_AGENT_TURN_CAP: u32 = 50;
+
+/// Default of `signing.window_secs`: how old a signed prompt may be.
+pub const DEFAULT_SIGNING_WINDOW_SECS: u32 = 300;
+/// Highest `signing.window_secs`.
+pub const MAX_SIGNING_WINDOW_SECS: u32 = 3600;
+/// Default of `signing.skew_secs`: how far ahead of the agent's clock a signature may be.
+pub const DEFAULT_SIGNING_SKEW_SECS: u32 = 30;
+/// Highest `signing.skew_secs`.
+pub const MAX_SIGNING_SKEW_SECS: u32 = 300;
 
 /// What the agent may be given besides the chat: each capability adds one MCP server to its session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +152,16 @@ pub struct Env {
     pub agent_turn_cap: Option<String>,
     /// `XAT_METRICS_LISTEN`.
     pub metrics_listen: Option<String>,
+    /// `XAT_SIGNING_KEYS`: `jid=path` pairs separated by commas or whitespace.
+    pub signing_keys: Option<String>,
+    /// `XAT_SIGNING_WINDOW_SECS`.
+    pub signing_window_secs: Option<String>,
+    /// `XAT_SIGNING_SKEW_SECS`.
+    pub signing_skew_secs: Option<String>,
+    /// `XAT_REQUIRE_SIGNED_APPROVALS`: `true` or `false`.
+    pub require_signed_approvals: Option<String>,
+    /// `XAT_REQUIRE_SIGNED_PROMPTS`: `true` or `false`.
+    pub require_signed_prompts: Option<String>,
 }
 
 /// Why the settings are unusable. No variant holds a secret.
@@ -226,6 +246,35 @@ pub struct Settings {
     pub agent_turn_cap: u32,
     /// Where the metrics endpoint listens: an IP address and a port, never a wildcard. `None` serves none.
     pub metrics_listen: Option<std::net::SocketAddr>,
+    /// Signed messages from the humans: the keys and the rules.
+    pub signing: SigningSettings,
+}
+
+/// The `[signing]` settings: the public key of a human per JID, and what a signature must satisfy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SigningSettings {
+    /// The owner-only file with the armored public key of each JID (bare, lowercase). Only a JID in `allowed` or `approvers`.
+    pub keys: BTreeMap<String, PathBuf>,
+    /// A signed prompt may not be older than this many seconds. 1 to 3600.
+    pub window_secs: u32,
+    /// A signature may be this many seconds ahead of the clock of the agent. 1 to 300.
+    pub skew_secs: u32,
+    /// An approval without a valid signature is ignored.
+    pub require_approvals: bool,
+    /// A prompt for the agent without a valid signature is ignored. Commands such as `/stop` still work.
+    pub require_prompts: bool,
+}
+
+impl Default for SigningSettings {
+    fn default() -> Self {
+        Self {
+            keys: BTreeMap::new(),
+            window_secs: DEFAULT_SIGNING_WINDOW_SECS,
+            skew_secs: DEFAULT_SIGNING_SKEW_SECS,
+            require_approvals: false,
+            require_prompts: false,
+        }
+    }
 }
 
 /// The keys of the config file. Unknown keys are an error, so a password written into the file is refused, not ignored.
@@ -257,6 +306,18 @@ struct FileSettings {
     room_rate_limit: Option<i64>,
     agent_turn_cap: Option<i64>,
     metrics_listen: Option<String>,
+    signing: Option<SigningFile>,
+}
+
+/// The `[signing]` table. Unknown keys are an error here too.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SigningFile {
+    keys: Option<BTreeMap<String, String>>,
+    window_secs: Option<i64>,
+    skew_secs: Option<i64>,
+    require_signed_approvals: Option<bool>,
+    require_signed_prompts: Option<bool>,
 }
 
 /// The `[directory]` table. Unknown keys are an error here too.
@@ -363,6 +424,108 @@ fn is_nick(nick: &str) -> bool {
         && nick
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// A switch from the environment (`true` or `false`, nothing else) or the file. Anything else refuses to start, so a typo never
+/// means "off".
+fn flag(
+    field: &'static str,
+    env: &Option<String>,
+    file: Option<bool>,
+) -> Result<bool, ConfigError> {
+    match env.as_deref().filter(|text| !text.is_empty()) {
+        Some("true") => Ok(true),
+        Some("false") => Ok(false),
+        Some(_) => Err(invalid(field, "must be true or false")),
+        None => Ok(file.unwrap_or(false)),
+    }
+}
+
+/// The `[signing]` settings. A key is bound to one JID that may talk or approve; a requirement needs a key it can be met with, so
+/// a setting that nobody could satisfy stops the start.
+fn signing(
+    env: &Env,
+    file: Option<&SigningFile>,
+    allowed: &[String],
+    approvers: &[String],
+) -> Result<SigningSettings, ConfigError> {
+    let bad_keys = |why: &str| invalid("signing.keys", why);
+    let pairs: Vec<(String, String)> = match set_text(&env.signing_keys) {
+        Some(list) => split_list(list)
+            .iter()
+            .map(|item| match item.split_once('=') {
+                Some((jid, path)) if !jid.is_empty() && !path.is_empty() => {
+                    Ok((jid.to_owned(), path.to_owned()))
+                }
+                _ => Err(bad_keys("each entry must be <jid>=<path>")),
+            })
+            .collect::<Result<_, _>>()?,
+        None => file
+            .and_then(|f| f.keys.as_ref())
+            .map(|keys| keys.iter().map(|(j, p)| (j.clone(), p.clone())).collect())
+            .unwrap_or_default(),
+    };
+    let mut keys = BTreeMap::new();
+    for (jid, path) in pairs {
+        let jid = bare_jid("signing.keys", &jid)?;
+        if !allowed.contains(&jid) && !approvers.contains(&jid) {
+            return Err(bad_keys("a key is only for a JID in allowed or approvers"));
+        }
+        if !Path::new(&path).is_absolute() {
+            return Err(bad_keys("a key path must be absolute"));
+        }
+        if keys.insert(jid, PathBuf::from(path)).is_some() {
+            return Err(bad_keys("two keys for one JID"));
+        }
+    }
+    let window_secs = limit(
+        "signing.window_secs",
+        &env.signing_window_secs,
+        file.and_then(|f| f.window_secs),
+        DEFAULT_SIGNING_WINDOW_SECS,
+        MAX_SIGNING_WINDOW_SECS,
+    )?;
+    let skew_secs = limit(
+        "signing.skew_secs",
+        &env.signing_skew_secs,
+        file.and_then(|f| f.skew_secs),
+        DEFAULT_SIGNING_SKEW_SECS,
+        MAX_SIGNING_SKEW_SECS,
+    )?;
+    let require_approvals = flag(
+        "signing.require_signed_approvals",
+        &env.require_signed_approvals,
+        file.and_then(|f| f.require_signed_approvals),
+    )?;
+    let require_prompts = flag(
+        "signing.require_signed_prompts",
+        &env.require_signed_prompts,
+        file.and_then(|f| f.require_signed_prompts),
+    )?;
+    if require_approvals && !approvers.iter().any(|jid| keys.contains_key(jid)) {
+        return Err(invalid(
+            "signing.require_signed_approvals",
+            "needs a key for at least one approver",
+        ));
+    }
+    if require_prompts && !allowed.iter().any(|jid| keys.contains_key(jid)) {
+        return Err(invalid(
+            "signing.require_signed_prompts",
+            "needs a key for at least one JID in allowed",
+        ));
+    }
+    Ok(SigningSettings {
+        keys,
+        window_secs,
+        skew_secs,
+        require_approvals,
+        require_prompts,
+    })
+}
+
+/// A set, non-empty environment value.
+fn set_text(value: &Option<String>) -> Option<&str> {
+    value.as_deref().filter(|text| !text.is_empty())
 }
 
 /// A limit from the environment or the file: a whole number from 1 to `max`. Anything else refuses to start, so a bad value never
@@ -640,6 +803,8 @@ impl Settings {
             None => None,
         };
 
+        let signing = signing(env, raw.signing.as_ref(), &allowed, &approvers)?;
+
         Ok(Self {
             jid,
             password: Secret::new(password),
@@ -677,6 +842,7 @@ impl Settings {
             room_rate_limit,
             agent_turn_cap,
             metrics_listen,
+            signing,
         })
     }
 
@@ -703,6 +869,8 @@ impl Settings {
 mod metrics_tests;
 #[cfg(test)]
 mod room_tests;
+#[cfg(test)]
+mod signing_tests;
 
 #[cfg(test)]
 mod loading {

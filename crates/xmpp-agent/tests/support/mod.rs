@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep};
 use xmpp_agent::chat::{Chat, ChatError};
-use xmpp_agent::config::{ChatMode, PermissionMode, Secret, Settings};
+use xmpp_agent::config::{ChatMode, PermissionMode, Secret, Settings, SigningSettings};
 use xmpp_agent::log::{Log, LogEvent};
 use xmpp_agent::metrics::Metrics;
 use xmpp_agent::session::{Session, SessionError};
@@ -186,6 +186,7 @@ pub fn settings() -> Settings {
         room_rate_limit: 6,
         agent_turn_cap: 2,
         metrics_listen: None,
+        signing: SigningSettings::default(),
     }
 }
 
@@ -263,6 +264,48 @@ impl Rig {
                 self.metrics.render()
             );
             sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The loop of one room (or a one-to-one loop when `room` is `None`), changed by `configure` before it starts.
+    pub async fn start_configured(
+        settings: Settings,
+        room: Option<&str>,
+        configure: impl FnOnce(Session<FakeChat, MemoryLog>) -> Session<FakeChat, MemoryLog>,
+    ) -> Self {
+        let chat = FakeChat::default();
+        let log = MemoryLog::default();
+        let (metrics, scope) = match room {
+            Some(room) => {
+                let metrics = Metrics::new(&[room.to_owned()]);
+                let scope = metrics.scope(Some(room));
+                (metrics, scope)
+            }
+            None => {
+                let metrics = Metrics::new(&[]);
+                let scope = metrics.scope(None);
+                (metrics, scope)
+            }
+        };
+        let session = match room {
+            Some(room) => Session::new_room(settings, chat.clone(), log.clone(), room),
+            None => Session::new(settings, chat.clone(), log.clone()),
+        }
+        .with_metrics(scope);
+        let mut session = configure(session);
+        session.start().await.expect("the agent starts");
+        let (tx, mut rx) = mpsc::channel(64);
+        let task = tokio::spawn(async move {
+            let outcome = session.run(&mut rx).await;
+            session.shutdown().await;
+            outcome
+        });
+        Self {
+            chat,
+            log,
+            metrics,
+            tx,
+            task,
         }
     }
 

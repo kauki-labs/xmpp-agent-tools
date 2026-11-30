@@ -1,7 +1,7 @@
 # Signed messages from a human
 
-Experiment E18 and issue 71 decide the design. This page describes the crate `xmpp-agent-signing`. The wiring into `xmpp-agent`
-is a separate step and is not built yet.
+Experiment E18 and issue 71 decide the design. This page describes the crate `xmpp-agent-signing`; the settings and the behaviour
+of the loop are in [session-loop.md](session-loop.md#signed-messages).
 
 A human can sign a message with `gpg --clearsign`. Signing is optional, and an unsigned message from an allowed JID keeps working.
 A valid signature adds proof that does not depend on trusting the server. The agent never signs.
@@ -37,7 +37,8 @@ no other key:
 `Since::Issued(t)` for an answer to a request the agent issued at `t`, read from the agent's own state, never from the message.
 A signature later than `now + skew` is `TooNew`.
 
-`Replay::admit(jid, signed, now, window)` accepts a signed message from a sender once. The entry stays until `created + window`,
+`Replay::admit(jid, signed, now, window)` accepts a signed message from a sender once. The memory is per loop and is not kept across a
+restart; the agent refuses any signature made before it started, which closes that gap. The entry stays until `created + window`,
 when the freshness check would refuse the message anyway. The memory is bounded; when it is full, nothing is accepted
 (`TooMany`). Without it, anyone who reads the room could paste a signed prompt again within its window.
 

@@ -36,6 +36,7 @@ toml.workspace = true
 ureq.workspace = true
 xmpp-agent-acp = { path = "../xmpp-agent-acp" }
 xmpp-agent-approvals = { path = "../xmpp-agent-approvals" }
+xmpp-agent-signing = { path = "../xmpp-agent-signing" }
 xmpp-agent-client = { path = "../xmpp-agent-client" }
 xmpp-agent-common = { path = "../xmpp-agent-common" }
 xmpp-agent-directory = { path = "../xmpp-agent-directory" }
