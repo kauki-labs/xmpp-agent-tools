@@ -444,24 +444,44 @@ fn check_config_should_refuse_a_bad_proxy_and_never_repeat_it() {
             &["--config", path.to_str().expect("utf8"), "--check-config"],
             &env,
         );
-        assert_eq!(out.status.code(), Some(code), "{value}: {}", text(&out.stderr));
-        assert!(!text(&out.stderr).contains("s3cret"), "{}", text(&out.stderr));
+        assert_eq!(
+            out.status.code(),
+            Some(code),
+            "{value}: {}",
+            text(&out.stderr)
+        );
+        assert!(
+            !text(&out.stderr).contains("s3cret"),
+            "{}",
+            text(&out.stderr)
+        );
         assert!(!text(&out.stdout).contains("s3cret"));
         if code == 2 {
-            assert!(text(&out.stderr).contains("xmpp_proxy"), "{}", text(&out.stderr));
+            assert!(
+                text(&out.stderr).contains("xmpp_proxy"),
+                "{}",
+                text(&out.stderr)
+            );
         }
     }
 }
 
 #[test]
 fn check_config_should_refuse_a_proxy_without_a_server_host() {
-    let path = write_config("proxy-no-server", &format!("{GOOD}xmpp_proxy = \"127.0.0.1:3128\"\n"));
+    let path = write_config(
+        "proxy-no-server",
+        &format!("{GOOD}xmpp_proxy = \"127.0.0.1:3128\"\n"),
+    );
     let out = run(
         &["--config", path.to_str().expect("utf8"), "--check-config"],
         &[("XAT_PASSWORD", "pw")],
     );
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
-    assert!(text(&out.stderr).contains("xmpp_proxy"), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("xmpp_proxy"),
+        "{}",
+        text(&out.stderr)
+    );
 }
 
 /// The proxy answers 403 to the one CONNECT it gets and hands back the request head.
@@ -490,7 +510,9 @@ fn a_run_should_connect_through_the_proxy_and_stop_when_it_refuses() {
     let (port, proxy) = refusing_proxy();
     let path = write_config(
         "proxy-run",
-        &format!("{GOOD}server_host = \"chat.example.org\"\nserver_port = 5223\nxmpp_proxy = \"127.0.0.1:{port}\"\n"),
+        &format!(
+            "{GOOD}server_host = \"chat.example.org\"\nserver_port = 5223\nxmpp_proxy = \"127.0.0.1:{port}\"\n"
+        ),
     );
     let out = run(
         &["--config", path.to_str().expect("utf8")],
@@ -504,5 +526,8 @@ fn a_run_should_connect_through_the_proxy_and_stop_when_it_refuses() {
     );
     let shown = format!("{}{}", text(&out.stdout), text(&out.stderr));
     assert!(!shown.contains("pw-proxy-run-5d2a"), "{shown}");
-    assert!(!shown.contains(&format!("127.0.0.1:{port}")), "the proxy address is not logged: {shown}");
+    assert!(
+        !shown.contains(&format!("127.0.0.1:{port}")),
+        "the proxy address is not logged: {shown}"
+    );
 }
