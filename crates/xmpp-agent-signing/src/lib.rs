@@ -115,6 +115,9 @@ pub fn verify(text: &str, key: &SigningKey, now: i64) -> Result<Signed, Refusal>
     let created = signature.created().ok_or(Refusal::NoCreationTime)?;
     let created = i64::from(created.as_secs());
     let signer = key.signer(&message).ok_or(Refusal::BadSignature)?;
+    if signer.revoked {
+        return Err(Refusal::KeyRevoked);
+    }
     if !signer.may_sign {
         return Err(Refusal::BadSignature);
     }
@@ -179,6 +182,7 @@ fn envelope(signed_text: &str) -> Result<(String, String), Refusal> {
 /// One key of a certificate that can have signed the message.
 struct Signer {
     may_sign: bool,
+    revoked: bool,
     created: i64,
     expires: Option<i64>,
 }
@@ -234,7 +238,10 @@ impl SigningKey {
 
 /// What the newest self-signature among `sigs` says about the key: whether it may sign and when it ends.
 fn signer_of<'a>(sigs: impl Iterator<Item = &'a Signature>, created: i64) -> Signer {
+    let sigs: Vec<&Signature> = sigs.collect();
     let usable: Vec<&Signature> = sigs
+        .iter()
+        .copied()
         .filter(|sig| {
             matches!(
                 sig.typ(),
@@ -260,6 +267,9 @@ fn signer_of<'a>(sigs: impl Iterator<Item = &'a Signature>, created: i64) -> Sig
         .map(|after| created + i64::from(after));
     Signer {
         may_sign,
+        revoked: sigs
+            .iter()
+            .any(|sig| sig.typ() == Some(SignatureType::SubkeyRevocation)),
         created,
         expires,
     }

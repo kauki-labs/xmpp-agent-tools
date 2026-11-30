@@ -28,7 +28,7 @@ no other key:
 | the signature matches the text and the signing key (primary or subkey) | `BadSignature` |
 | the key may sign (key flags); the signature is not older than the key | `BadSignature` |
 | the primary key and the signing subkey are not expired at `now` (newest self-signature decides) | `KeyExpired` |
-| the key carries no revocation (checked when the key is loaded) | `KeyRevoked` at load |
+| the key carries no revocation (checked when the key is loaded); the signing subkey carries none (any date) | `KeyRevoked` at load; `KeyRevoked` |
 | the hash is SHA-256 or stronger | `WeakHash` |
 | a creation time exists | `NoCreationTime` |
 
@@ -52,5 +52,5 @@ in a message, signed or not, to `(signed by`, so a sender cannot forge it.
 
 ## Limits
 
-Revoked subkeys are not seen by rPGP 0.21 (it drops a subkey revocation), expiry of keys is read from the newest self-signature
-only, and the audit status of rPGP was not checked. See E18.
+Expiry is read from the newest self-signature only, a revocation of a user ID is not looked at, and the audit status of rPGP was
+not checked. See E18.
