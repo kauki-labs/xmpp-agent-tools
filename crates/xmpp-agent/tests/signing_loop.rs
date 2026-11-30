@@ -328,6 +328,38 @@ async fn when_prompts_must_be_signed_an_unsigned_one_is_ignored_and_logged_but_c
     rig.finish().await.expect("clean end");
 }
 
+fn turn_cap_drops() -> String {
+    format!("xmppagent_messages_dropped_total{{room=\"{ROOM}\",reason=\"turn_cap\"}}")
+}
+
+/// A bot speaks in the room: with a cap of 1 its first message is counted as a turn, its next ones are over the cap.
+async fn bot_says(rig: &Rig) {
+    rig.groupchat(ROOM, "x", Some(&phone(BOT)), "helper: hello")
+        .await;
+}
+
+#[tokio::test]
+async fn an_unsigned_prompt_under_require_signed_prompts_does_not_reset_the_turn_cap() {
+    let mut s = room_settings();
+    s.signing.require_prompts = true;
+    s.agent_turn_cap = 1;
+    let (rig, _) = room_rig(s, T0 + 60).await;
+    bot_says(&rig).await; // takes the one turn
+    bot_says(&rig).await; // over the cap
+    rig.wait_metric(&turn_cap_drops(), 1).await;
+    // an unsigned human message is dropped, so it must not give the bots their turns back
+    alice_says(&rig, "helper: hello").await;
+    bot_says(&rig).await;
+    rig.wait_metric(&turn_cap_drops(), 2).await;
+    // a signed one is accepted and does
+    alice_says(&rig, &vector("loop.alice.room-prompt.asc")).await;
+    rig.chat.wait_for(ROOM, "hello").await;
+    bot_says(&rig).await;
+    rig.chat.assert_quiet().await;
+    assert_eq!(rig.metric(&turn_cap_drops()), Some(2));
+    rig.finish().await.expect("clean end");
+}
+
 // approvals
 
 /// Alice asks the agent for something that needs an approval, at the loop's time `at`; the request is `#a1`.

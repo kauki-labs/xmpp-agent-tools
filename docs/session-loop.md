@@ -79,7 +79,7 @@ start; there is no switch at run time, and a direct message is ignored in room m
 | `join_rooms` | `XAT_JOIN_ROOMS` | Bare room JIDs on the agent's domain or a subdomain. At least one in `rooms` mode. Joined at start and again after a reconnect. |
 | `room_nick` | `XAT_ROOM_NICK` | The nickname in every room. Default: the local part of the agent's JID. |
 | `room_rate_limit` | `XAT_ROOM_RATE_LIMIT` | Messages per minute per room that the agent takes. Default 6, 1 to 600. |
-| `agent_turn_cap` | `XAT_AGENT_TURN_CAP` | Consecutive turns that `bot-*` and `sbx-*` accounts may start in a room until a human speaks. Default 2, 1 to 50. |
+| `agent_turn_cap` | `XAT_AGENT_TURN_CAP` | Consecutive turns that `bot-*` and `sbx-*` accounts may start in a room until a human speaks. Under `require_signed_prompts` an unsigned message is not a human speaking. Default 2, 1 to 50. |
 
 A bad value refuses to start (exit 2). There is no value for "unlimited".
 
