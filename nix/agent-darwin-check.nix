@@ -82,8 +82,39 @@ let
   defaultGivesTheAgent =
     assert lib.assertMsg (defaultModule != null) "darwinModules.default is not exported";
     agentVia defaultModule == agentVia module;
+  onUser = {
+    system.primaryUser = "user";
+  };
+  agentNames = m: extra: builtins.attrNames (evaluatedFrom m onUser extra).config.launchd.user.agents;
 in
 {
+  # The default and the single module can be imported together, and the default twice: one module key each, so no option is declared
+  # twice.
+  agent-darwin-default-module-with-singles =
+    assert lib.assertMsg (defaultModule != null) "darwinModules.default is not exported";
+    assert lib.assertMsg (
+      agentNames {
+        imports = [
+          defaultModule
+          module
+          defaultModule
+        ];
+      } { } == [ "xmpp-agent" ]
+    ) "darwinModules.default plus darwinModules.xmpp-agent must give exactly one launchd agent";
+    pkgs.runCommand "xmpp-agent-darwin-default-module-with-singles" { } "touch $out";
+
+  # Imported and not enabled, the default adds no launchd agent and no failed assertion.
+  agent-darwin-default-module-inert =
+    assert lib.assertMsg (defaultModule != null) "darwinModules.default is not exported";
+    assert lib.assertMsg (
+      agentNames defaultModule { enable = false; } == [ ]
+    ) "darwinModules.default with the agent disabled must add no launchd agent";
+    assert lib.assertMsg (
+      builtins.filter (a: !a.assertion)
+        (evaluatedFrom defaultModule onUser { enable = false; }).config.assertions == [ ]
+    ) "darwinModules.default with the agent disabled must pass its assertions";
+    pkgs.runCommand "xmpp-agent-darwin-default-module-inert" { } "touch $out";
+
   agent-darwin-default-module =
     assert lib.assertMsg defaultGivesTheAgent
       "darwinModules.default does not give the xmpp-agent launchd agent";

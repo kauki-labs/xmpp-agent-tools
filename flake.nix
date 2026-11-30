@@ -119,6 +119,8 @@
             // import ./nix/default-modules-check.nix {
               inherit inputs pkgs;
               module = inputs.self.nixosModules.default or null;
+              agentModule = inputs.self.nixosModules.xmpp-agent;
+              rightsModule = inputs.self.nixosModules.xmpp-agent-rights;
             }
             // import ./nix/overlay-check.nix {
               inherit inputs pkgs;

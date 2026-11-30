@@ -121,8 +121,18 @@ let
     }
   ];
   failed = map (c: c.name) (lib.filter (c: !c.ok) defaults);
+  # The text a consumer reads when a package is missing for its platform: one function, so the overlay and the modules say the same
+  # thing, and it names the package and the platform.
+  messages = import ./messages.nix;
+  noPackage = messages.noPackage "xmpp-agent-rights" "riscv64-linux";
 in
 {
+  overlay-messages =
+    assert lib.assertMsg (
+      lib.hasInfix "xmpp-agent-rights" noPackage && lib.hasInfix "riscv64-linux" noPackage
+    ) "the missing-package message must name the package and the platform: ${noPackage}";
+    pkgs.runCommand "xmpp-agent-overlay-messages" { } "touch $out";
+
   overlay-packages =
     assert lib.assertMsg overlayGivesPackages
       "overlays.default must give pkgs.{${lib.concatStringsSep "," names}} equal to this flake's packages";
