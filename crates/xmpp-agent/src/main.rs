@@ -12,8 +12,9 @@ use xmpp_agent::discovery::Discovery;
 use xmpp_agent::log::{FileLog, Log, LogEvent, NoLog};
 use xmpp_agent::metrics::{Metrics, Scope};
 use xmpp_agent::rooms::{Delivery, Inbox, route_to_inboxes};
-use xmpp_agent::session::{Session, SessionError};
+use xmpp_agent::session::{Session, SessionError, WallClock};
 use xmpp_agent_directory::{Live, write_snapshot};
+use xmpp_agent_signing::{KeyError, Keys};
 use xmpp_agent_xmpp::{Config as XmppConfig, Event, XmppClient};
 
 /// Connect a human on XMPP to a coding agent over ACP (DM mode).
@@ -110,14 +111,44 @@ async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+/// Read the key files of the `[signing]` settings. Any bad file stops the start, so a configured key is never silently missing.
+fn load_keys(settings: &Settings) -> Result<std::sync::Arc<Keys>, String> {
+    let files: std::collections::HashMap<String, PathBuf> = settings
+        .signing
+        .keys
+        .iter()
+        .map(|(jid, path)| (jid.clone(), path.clone()))
+        .collect();
+    Keys::load(&files)
+        .map(std::sync::Arc::new)
+        .map_err(|(jid, error)| match error {
+            KeyError::Revoked => format!("signing key for {jid}: the key is revoked"),
+            KeyError::Unreadable(why) => format!("signing key for {jid}: {why}"),
+        })
+}
+
+/// The wall clock of the loops, in seconds since the epoch.
+fn wall_clock() -> WallClock {
+    std::sync::Arc::new(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+    })
+}
+
 async fn serve<C: Chat, L: Log>(
     settings: Settings,
     chat: C,
     log: L,
     mut events: mpsc::Receiver<Event>,
     metrics: Scope,
+    keys: std::sync::Arc<Keys>,
 ) -> Result<(), String> {
+    let signing = !settings.signing.keys.is_empty();
     let mut session = Session::new(settings, chat, log).with_metrics(metrics);
+    if signing {
+        session = session.with_signing(keys, wall_clock());
+    }
     session.start().await.map_err(|e| e.to_string())?;
     let outcome = tokio::select! {
         outcome = session.run(&mut events) => outcome.map_err(|e| e.to_string()),
@@ -192,7 +223,11 @@ fn drop_note(log: &std::sync::Arc<dyn Log>, room: &str, delivery: Delivery) {
 
 /// Room mode: join every room, run one loop and one agent per room, and give each loop the events of its room. A change of the
 /// connection reaches every loop; a direct message reaches none. Ends when a loop ends, the connection ends for good or a signal comes.
-async fn run_rooms(settings: Settings, metrics: Metrics) -> Result<(), String> {
+async fn run_rooms(
+    settings: Settings,
+    metrics: Metrics,
+    keys: std::sync::Arc<Keys>,
+) -> Result<(), String> {
     let config = XmppConfig {
         jid: settings.jid.clone(),
         password: settings.password.expose().to_owned(),
@@ -233,6 +268,9 @@ async fn run_rooms(settings: Settings, metrics: Metrics) -> Result<(), String> {
             room,
         )
         .with_metrics(metrics.scope(Some(room)));
+        if !settings.signing.keys.is_empty() {
+            session = session.with_signing(keys.clone(), wall_clock());
+        }
         if let Err(error) = session.start().await {
             started = Err(format!("{room}: {error}"));
             break;
@@ -300,10 +338,10 @@ async fn start_metrics(settings: &Settings) -> Result<Metrics, String> {
     Ok(metrics)
 }
 
-async fn run(settings: Settings) -> Result<(), String> {
+async fn run(settings: Settings, keys: std::sync::Arc<Keys>) -> Result<(), String> {
     let metrics = start_metrics(&settings).await?;
     if settings.chat == ChatMode::Rooms {
-        return run_rooms(settings, metrics).await;
+        return run_rooms(settings, metrics, keys).await;
     }
     let server = settings.server.clone();
     let config = XmppConfig {
@@ -326,10 +364,21 @@ async fn run(settings: Settings) -> Result<(), String> {
                 FileLog::new(&path),
                 events,
                 metrics.scope(None),
+                keys,
             )
             .await
         }
-        None => serve(settings, client.clone(), NoLog, events, metrics.scope(None)).await,
+        None => {
+            serve(
+                settings,
+                client.clone(),
+                NoLog,
+                events,
+                metrics.scope(None),
+                keys,
+            )
+            .await
+        }
     };
     client.disconnect().await;
     outcome
@@ -387,6 +436,13 @@ fn main() -> ExitCode {
             return ExitCode::from(EXIT_CONFIG);
         }
     };
+    let keys = match load_keys(&settings) {
+        Ok(keys) => keys,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(EXIT_CONFIG);
+        }
+    };
     if args.check_config {
         if !settings.cwd.is_dir() {
             eprintln!("error: cwd: {} is not a directory", settings.cwd.display());
@@ -405,7 +461,7 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    match runtime.block_on(run(settings)) {
+    match runtime.block_on(run(settings, keys)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error}");
