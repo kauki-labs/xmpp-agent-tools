@@ -215,16 +215,19 @@ in
             host = lib.concatStringsSep ":" (lib.init parts);
           in
           !(lib.hasInfix "://" rest)
-          && !(builtins.any (c: builtins.elem c [
-            "@"
-            "/"
-            "?"
-            "#"
-            " "
-            "\t"
-            "\n"
-            "\r"
-          ]) (lib.stringToCharacters rest))
+          && !(builtins.any (
+            c:
+            builtins.elem c [
+              "@"
+              "/"
+              "?"
+              "#"
+              " "
+              "\t"
+              "\n"
+              "\r"
+            ]
+          ) (lib.stringToCharacters rest))
           && builtins.length parts >= 2
           && host != ""
           && (
