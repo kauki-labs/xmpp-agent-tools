@@ -499,3 +499,19 @@ async fn no_series_should_carry_the_text_of_a_message() {
     }
     rig.finish().await.expect("clean end");
 }
+
+#[tokio::test]
+async fn chatter_from_a_stranger_should_count_as_not_addressed_and_only_a_request_as_sender_not_allowed() {
+    let rig = Rig::start_room(room_settings(), ROOM).await;
+    rig.groupchat(ROOM, "carol", Some(&phone(CAROL)), "good morning all")
+        .await;
+    rig.groupchat(ROOM, "carol", None, "lunch?").await;
+    rig.wait_metric(&dropped("not_addressed"), 2).await;
+    assert_eq!(rig.metric(&dropped("sender_not_allowed")), Some(0));
+    rig.groupchat(ROOM, "carol", Some(&phone(CAROL)), "helper: hello")
+        .await;
+    rig.groupchat(ROOM, "carol", None, "helper: hello").await;
+    rig.wait_metric(&dropped("sender_not_allowed"), 2).await;
+    assert_eq!(rig.metric(&dropped("not_addressed")), Some(2));
+    rig.finish().await.expect("clean end");
+}

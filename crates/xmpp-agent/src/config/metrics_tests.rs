@@ -44,6 +44,7 @@ fn an_empty_environment_value_should_count_as_unset() {
 #[rstest]
 #[case("0.0.0.0:9464")]
 #[case("[::]:9464")]
+#[case("[::ffff:0.0.0.0]:9464")]
 #[case("127.0.0.1:0")]
 #[case("localhost:9464")]
 #[case("9464")]

@@ -1,6 +1,7 @@
 use rstest::rstest;
 
 use super::*;
+use crate::metrics::Metrics;
 
 const NICK: &str = "helper";
 const HARNESS: &[&str] = &["compact", "review"];
@@ -384,4 +385,97 @@ async fn a_full_inbox_should_not_keep_a_free_one_from_its_event() {
     assert_eq!(deliver(&full, presence()), Delivery::Full);
     assert_eq!(deliver(&free, presence()), Delivery::Sent);
     assert_eq!(rx.recv().await, Some(presence()));
+}
+
+fn inbox(room: &str, metrics: &Metrics, capacity: usize) -> (Inbox, tokio::sync::mpsc::Receiver<Event>) {
+    let (tx, rx) = tokio::sync::mpsc::channel(capacity);
+    let scope = metrics.scope(Some(room));
+    (
+        Inbox {
+            room: room.to_owned(),
+            tx,
+            scope,
+        },
+        rx,
+    )
+}
+
+const PLANS: &str = "plans@rooms.chat.example.org";
+const LAB: &str = "lab@rooms.chat.example.org";
+
+fn said_in(room: &str) -> Event {
+    Event::Groupchat {
+        room: room.to_owned(),
+        nick: "alice".to_owned(),
+        real_jid: None,
+        id: None,
+        body: "hello".to_owned(),
+        replaces: None,
+        from_self: false,
+    }
+}
+
+fn counted(metrics: &Metrics, series: &str) -> Option<u64> {
+    metrics.render().lines().find_map(|line| {
+        let (name, number) = line.rsplit_once(' ')?;
+        (name == series).then(|| number.parse().expect("a whole number"))
+    })
+}
+
+#[test]
+fn a_reconnect_should_reach_every_inbox_and_count_once_for_the_process() {
+    let rooms = vec![PLANS.to_owned(), LAB.to_owned()];
+    let metrics = Metrics::new(&rooms);
+    let (a, mut rx_a) = inbox(PLANS, &metrics, 4);
+    let (b, mut rx_b) = inbox(LAB, &metrics, 4);
+    let sent = route_to_inboxes(Event::Reconnecting, &rooms, &[a, b], &metrics);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(counted(&metrics, "xmppagent_reconnects_total"), Some(0));
+    let (a, b) = (inbox(PLANS, &metrics, 4), inbox(LAB, &metrics, 4));
+    let sent = route_to_inboxes(
+        Event::Reconnected { resumed: true },
+        &rooms,
+        &[a.0, b.0],
+        &metrics,
+    );
+    assert_eq!(sent.len(), 2);
+    assert_eq!(counted(&metrics, "xmppagent_reconnects_total"), Some(1));
+    assert!(matches!(rx_a.try_recv(), Ok(Event::Reconnecting)));
+    assert!(matches!(rx_b.try_recv(), Ok(Event::Reconnecting)));
+}
+
+#[test]
+fn a_full_inbox_should_count_as_inbox_full_for_its_room_only() {
+    let rooms = vec![PLANS.to_owned(), LAB.to_owned()];
+    let metrics = Metrics::new(&rooms);
+    let (a, _rx_a) = inbox(PLANS, &metrics, 1);
+    let (b, _rx_b) = inbox(LAB, &metrics, 1);
+    let inboxes = [a, b];
+    let first = route_to_inboxes(said_in(PLANS), &rooms, &inboxes, &metrics);
+    assert_eq!(first, [(PLANS.to_owned(), Delivery::Sent)]);
+    let second = route_to_inboxes(said_in(PLANS), &rooms, &inboxes, &metrics);
+    assert_eq!(second, [(PLANS.to_owned(), Delivery::Full)]);
+    let series = |room: &str| {
+        format!("xmppagent_messages_dropped_total{{room=\"{room}\",reason=\"inbox_full\"}}")
+    };
+    assert_eq!(counted(&metrics, &series(PLANS)), Some(1));
+    assert_eq!(counted(&metrics, &series(LAB)), Some(0));
+}
+
+#[test]
+fn a_message_for_another_room_or_a_direct_message_should_go_nowhere_and_count_nothing() {
+    let rooms = vec![PLANS.to_owned()];
+    let metrics = Metrics::new(&rooms);
+    let (a, mut rx) = inbox(PLANS, &metrics, 4);
+    let inboxes = [a];
+    assert!(route_to_inboxes(said_in(LAB), &rooms, &inboxes, &metrics).is_empty());
+    let dm = Event::Chat {
+        from: "alice@chat.example.org".to_owned(),
+        id: None,
+        body: "hello".to_owned(),
+        replaces: None,
+    };
+    assert!(route_to_inboxes(dm, &rooms, &inboxes, &metrics).is_empty());
+    assert!(rx.try_recv().is_err());
+    assert!(!metrics.render().contains("lab@"));
 }

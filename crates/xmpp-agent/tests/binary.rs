@@ -213,7 +213,7 @@ fn free_port() -> u16 {
 fn check_config_should_refuse_a_wildcard_metrics_address_and_accept_a_loopback_one() {
     let env = [("XAT_PASSWORD", "pw")];
     for (address, code) in [
-        ("0.0.0.0:9464", 2),
+        ("0.0.0.0:9464", 2), ("[::ffff:0.0.0.0]:9464", 2),
         ("127.0.0.1:0", 2),
         ("127.0.0.1:9464", 0),
     ] {

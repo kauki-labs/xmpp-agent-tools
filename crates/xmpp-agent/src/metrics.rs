@@ -368,6 +368,9 @@ impl Scope {
 const REQUEST_MAX: usize = 4096;
 const REQUEST_WAIT: Duration = Duration::from_secs(5);
 
+/// Connections the endpoint serves at once; a client over the cap is closed unanswered.
+pub const MAX_CONNECTIONS: usize = 16;
+
 /// Serve [`Metrics::render`] on `listener` until the task is dropped: `GET /metrics` answers, anything else is refused. Every
 /// connection is read once, answered once and closed.
 pub async fn serve(listener: TcpListener, metrics: Metrics) {

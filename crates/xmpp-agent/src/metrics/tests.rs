@@ -460,8 +460,34 @@ fn a_listen_address_with_an_ip_and_a_port_should_be_accepted(#[case] text: &str,
 #[case("127.0.0.1:99999")]
 #[case("0.0.0.0:9464")]
 #[case("[::]:9464")]
+#[case("[::ffff:0.0.0.0]:9464")]
+#[case("[::ffff:0:0]:9464")]
 #[case("http://127.0.0.1:9464")]
 #[case("127.0.0.1:9464 ")]
 fn a_bad_or_wildcard_listen_address_should_be_refused(#[case] text: &str) {
     assert!(parse_listen(text).is_err(), "{text:?}");
+}
+
+#[tokio::test]
+async fn the_endpoint_should_refuse_connections_over_the_cap_and_serve_again_when_they_end() {
+    let m = rooms();
+    let address = endpoint(&m).await;
+    // clients that connect and say nothing hold a slot each until they close
+    let mut idle = Vec::new();
+    for _ in 0..MAX_CONNECTIONS {
+        idle.push(TcpStream::connect(address).await.expect("connect"));
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let reply = get(address, "GET /metrics HTTP/1.1\r\n\r\n").await;
+    assert!(reply.is_empty(), "over the cap: {reply}");
+    drop(idle);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let reply = get(address, "GET /metrics HTTP/1.1\r\n\r\n").await;
+        if reply.starts_with("HTTP/1.1 200 OK") {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never served again: {reply}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }

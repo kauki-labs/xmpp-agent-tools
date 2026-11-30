@@ -7,6 +7,8 @@ use tokio::sync::mpsc::Sender;
 use xmpp_agent_client::router::{Routed, route};
 use xmpp_agent_xmpp::Event;
 
+use crate::metrics::{Metrics, Scope};
+
 /// The text the agent should act on for a room message, or `None` when the message is not for it and must never reach the model.
 ///
 /// A message is for the agent when it names the agent's nickname (`nick: ...`, `nick, ...`, `nick ...` or `@nick` anywhere), or when
@@ -133,6 +135,26 @@ pub fn deliver(inbox: &Sender<Event>, event: Event) -> Delivery {
         Err(TrySendError::Full(_)) => Delivery::Full,
         Err(TrySendError::Closed(_)) => Delivery::Closed,
     }
+}
+
+/// The inbox of one room's loop, with the counters of that room.
+#[derive(Debug)]
+pub struct Inbox {
+    pub room: String,
+    pub tx: Sender<Event>,
+    pub scope: Scope,
+}
+
+/// Hand `event` to the inboxes it belongs to, count what the process counts (a completed reconnect, once) and what became of each
+/// delivery (a full inbox), and say what happened to each inbox that was tried.
+pub fn route_to_inboxes(
+    event: Event,
+    rooms: &[String],
+    inboxes: &[Inbox],
+    metrics: &Metrics,
+) -> Vec<(String, Delivery)> {
+    let _ = (event, rooms, inboxes, metrics);
+    Vec::new()
 }
 
 /// Whether the account named by this JID is another agent: `bot-<name>` or `sbx-<id>-<epoch>`, the names the provisioner makes.
