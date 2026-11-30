@@ -177,6 +177,6 @@ Without the variable the test prints a `SKIPPED` line and tests nothing.
 
 One test runs every step: the binary starts and answers `/status`; a prompt gets its answer and a tool line; a permission is approved
 with 1 and another denied with 3; a stranger gets no reply; `/stop` cancels a turn; after a Prosody restart (the server is killed, so
-both sides log in afresh; stream resumption is not tested) a new prompt still works; SIGTERM stops the binary with exit 0 and the operational log is complete. The XMPP crate's test uses the same
+both sides log in afresh; stream resumption is not tested) a new prompt still works; SIGTERM stops the binary with exit 0 and the operational log is complete. A second phase starts the binary again with Alice's public key and `require_signed_approvals`, and checks the signed messages against the real server: an unsigned prompt still works, a signed one arrives with the `[signed by …]` marker, a replay and a tampered copy are refused, an unsigned approval is ignored and a signed one is taken, and the log names each refusal without any signed text. GnuPG makes the key and the signatures when the test runs (real clock, no frozen vector), so `gpg` must be on `PATH`; the dev shell provides it. The XMPP crate's test uses the same
 server setup. On macOS nixpkgs marks `prosody` as unsupported; see the comment at the top of the infra repo's
 `scripts/prosody-dmrecord-test.sh` for the build flags.
