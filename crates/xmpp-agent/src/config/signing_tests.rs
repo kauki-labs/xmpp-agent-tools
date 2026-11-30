@@ -301,13 +301,21 @@ fn requiring_signed_approvals_refuses_the_start_and_names_every_approver_without
         keys(&[(BOB, "/b.asc")])
     ));
     let shown = message(load(&file, &Env::default()));
-    assert!(shown.contains("signing.require_signed_approvals"), "{shown}");
+    assert!(
+        shown.contains("signing.require_signed_approvals"),
+        "{shown}"
+    );
     assert!(shown.contains(CAROL) && !shown.contains(BOB), "{shown}");
     let file = two_and_two(&format!(
         "require_signed_approvals = true\n{}",
         keys(&[(BOB, "/b.asc"), (CAROL, "/c.asc")])
     ));
-    assert!(load(&file, &Env::default()).unwrap().signing.require_approvals);
+    assert!(
+        load(&file, &Env::default())
+            .unwrap()
+            .signing
+            .require_approvals
+    );
 }
 
 #[test]
@@ -325,7 +333,12 @@ fn requiring_signed_prompts_refuses_the_start_and_names_every_human_without_a_ke
         "require_signed_prompts = true\n{}",
         keys(&[(ALICE, "/a.asc"), (DAVE, "/d.asc")])
     ));
-    assert!(load(&file, &Env::default()).unwrap().signing.require_prompts);
+    assert!(
+        load(&file, &Env::default())
+            .unwrap()
+            .signing
+            .require_prompts
+    );
 }
 
 #[test]

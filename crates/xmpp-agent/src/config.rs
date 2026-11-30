@@ -521,7 +521,10 @@ fn signing(
         if !lacking.is_empty() {
             return Err(invalid(
                 "signing.require_signed_approvals",
-                &format!("needs a key for every approver, missing: {}", lacking.join(", ")),
+                &format!(
+                    "needs a key for every approver, missing: {}",
+                    lacking.join(", ")
+                ),
             ));
         }
     }
@@ -530,7 +533,10 @@ fn signing(
         if !lacking.is_empty() {
             return Err(invalid(
                 "signing.require_signed_prompts",
-                &format!("needs a key for every human in allowed, missing: {}", lacking.join(", ")),
+                &format!(
+                    "needs a key for every human in allowed, missing: {}",
+                    lacking.join(", ")
+                ),
             ));
         }
     }
