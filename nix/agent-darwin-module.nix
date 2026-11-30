@@ -17,7 +17,7 @@ in
     outputPath = mkOption {
       type = types.nullOr types.str;
       default = null;
-      example = "/Users/agent/Library/Logs/xmpp-agent.out";
+      example = "/Users/user/Library/Logs/xmpp-agent.out";
       description = "File for the process's standard output and error (start-up errors, panics). Discarded when null. The agent's own log is `logPath`.";
     };
 

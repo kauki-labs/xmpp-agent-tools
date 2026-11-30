@@ -38,11 +38,11 @@ let
             enable = true;
             package = pkgs.writeShellScriptBin "xmpp-agent" "";
             jid = "agent@chat.example.org";
-            passwordFile = "/Users/agent/.config/xmpp-agent/password";
-            cwd = "/Users/agent/work";
+            passwordFile = "/Users/user/.config/xmpp-agent/password";
+            cwd = "/Users/user/work";
             allowed = [ "alice@chat.example.org" ];
             approvers = [ "alice@chat.example.org" ];
-            logPath = "/Users/agent/Library/Logs/xmpp-agent.log";
+            logPath = "/Users/user/Library/Logs/xmpp-agent.log";
           }
           // extra;
         }
@@ -61,16 +61,16 @@ in
     echo '${describe { }}' > agent.json
     jq -e '.ProgramArguments | length == 3 and (.[0] | test("xmpp-agent$")) and .[1] == "--config"' agent.json
     jq -e '.RunAtLoad == true and .KeepAlive == true' agent.json
-    jq -e '.WorkingDirectory == "/Users/agent/work"' agent.json
-    echo '${describe { outputPath = "/Users/agent/Library/Logs/xmpp-agent.out"; }}' > out.json
-    jq -e '.StandardOutPath == "/Users/agent/Library/Logs/xmpp-agent.out" and .StandardErrorPath == .StandardOutPath' out.json
+    jq -e '.WorkingDirectory == "/Users/user/work"' agent.json
+    echo '${describe { outputPath = "/Users/user/Library/Logs/xmpp-agent.out"; }}' > out.json
+    jq -e '.StandardOutPath == "/Users/user/Library/Logs/xmpp-agent.out" and .StandardErrorPath == .StandardOutPath' out.json
     touch $out
   '';
 
   # The binary accepts the file the module writes, with the password file path, not a secret, in it.
   agent-darwin-settings = pkgs.runCommand "xmpp-agent-darwin-settings" { } ''
     export XAT_PASSWORD=placeholder XAT_CWD="$PWD"
-    grep -q 'password_file = "/Users/agent/.config/xmpp-agent/password"' ${toml { }}
+    grep -q 'password_file = "/Users/user/.config/xmpp-agent/password"' ${toml { }}
     ${package}/bin/xmpp-agent --check-config --config ${toml { }} | grep -q 'config ok'
     touch $out
   '';
