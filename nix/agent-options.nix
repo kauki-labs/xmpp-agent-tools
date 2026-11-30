@@ -136,6 +136,18 @@ in
       description = "The directory document the agent's directory tools read: a JSON file path or an https URL.";
     };
 
+    xmppProxy = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "127.0.0.1:3128";
+      description = ''
+        An HTTP CONNECT proxy the XMPP connection goes through, `HOST:PORT` or `http://HOST:PORT`, for a host with no network of its own
+        (a sandy guest reaches the world through a relay on `127.0.0.1:3128`). Needs `serverHost`: no SRV lookup runs through a proxy.
+        No user name or password: a value with one is refused. TLS and the certificate check still run end to end with the server.
+        A direct connection when null.
+      '';
+    };
+
     metricsListen = mkOption {
       type = types.nullOr types.str;
       default = null;
@@ -179,6 +191,7 @@ in
       chat = cfg.chat;
       join_rooms = cfg.joinRooms;
       metrics_listen = cfg.metricsListen;
+      xmpp_proxy = cfg.xmppProxy;
       inherit signing;
       directory = set { document = cfg.directory.document; };
     };
@@ -189,6 +202,22 @@ in
       assertion =
         lib.hasPrefix "/" cfg.passwordFile && !(lib.hasPrefix builtins.storeDir cfg.passwordFile);
       message = "xmpp-agent: passwordFile must be an absolute path outside the Nix store (a password file in the store is world-readable).";
+    }
+    {
+      # what the agent accepts at load; the message never repeats the value, which may hold a password
+      assertion =
+        cfg.xmppProxy == null
+        || (
+          let
+            m = builtins.match "(http://)?(\\[[0-9a-fA-F:.]+\\]|[A-Za-z0-9._-]+):([1-9][0-9]{0,4})" cfg.xmppProxy;
+          in
+          m != null && lib.toInt (builtins.elemAt m 2) <= 65535
+        );
+      message = "xmpp-agent: xmppProxy is HOST:PORT or http://HOST:PORT, with no user name, password, path or other scheme.";
+    }
+    {
+      assertion = cfg.xmppProxy == null || cfg.serverHost != null;
+      message = "xmpp-agent: xmppProxy needs serverHost (no SRV lookup runs through a proxy).";
     }
   ];
 }
