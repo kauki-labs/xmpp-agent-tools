@@ -97,6 +97,53 @@ let
     }
   ];
   outOfBounds = map (c: c.name) (builtins.filter (c: !c.ok) bounds);
+  # xmppProxy: the assertions refuse what the agent refuses at load, so a bad value fails at evaluation. A credential in the value is
+  # refused without the message repeating it.
+  proxied = {
+    serverHost = "chat.example.org";
+    xmppProxy = "127.0.0.1:3128";
+  };
+  asserted = extra: failed extra != [ ];
+  proxyCases = [
+    {
+      name = "a proxy with a server host is accepted";
+      ok = !(asserted proxied);
+    }
+    {
+      name = "http:// is accepted";
+      ok = !(asserted (proxied // { xmppProxy = "http://127.0.0.1:3128"; }));
+    }
+    {
+      name = "user and password in the value are refused";
+      ok = asserted (proxied // { xmppProxy = "user:s3cret@127.0.0.1:3128"; });
+    }
+    {
+      name = "the refusal does not repeat the value";
+      ok = !(lib.hasInfix "s3cret" (messages (proxied // { xmppProxy = "user:s3cret@127.0.0.1:3128"; })));
+    }
+    {
+      name = "https and socks are refused";
+      ok =
+        asserted (proxied // { xmppProxy = "https://127.0.0.1:3128"; })
+        && asserted (proxied // { xmppProxy = "socks5://127.0.0.1:1080"; });
+    }
+    {
+      name = "a missing port, port 0 and an empty value are refused";
+      ok =
+        asserted (proxied // { xmppProxy = "127.0.0.1"; })
+        && asserted (proxied // { xmppProxy = "127.0.0.1:0"; })
+        && asserted (proxied // { xmppProxy = ""; });
+    }
+    {
+      name = "a proxy without a server host is refused";
+      ok = asserted { xmppProxy = "127.0.0.1:3128"; };
+    }
+    {
+      name = "no proxy is no assertion";
+      ok = !(asserted { });
+    }
+  ];
+  badProxyCases = map (c: c.name) (builtins.filter (c: !c.ok) proxyCases);
 in
 {
   agent-bounds =
@@ -104,6 +151,21 @@ in
       outOfBounds == [ ]
     ) "option bounds do not match the agent: ${builtins.toJSON outOfBounds}";
     pkgs.runCommand "xmpp-agent-bounds" { } "touch $out";
+
+  agent-proxy-options =
+    assert lib.assertMsg (
+      badProxyCases == [ ]
+    ) "xmppProxy assertions do not match the agent: ${builtins.toJSON badProxyCases}";
+    pkgs.runCommand "xmpp-agent-proxy-options" { } "touch $out";
+
+  # The binary accepts the file the module writes with a proxy, and the key is absent without one.
+  agent-proxy-settings = pkgs.runCommand "xmpp-agent-proxy-settings" { } ''
+    export XAT_PASSWORD=placeholder XAT_CWD="$PWD"
+    grep -q 'xmpp_proxy = "127.0.0.1:3128"' ${toml proxied}
+    ${package}/bin/xmpp-agent --check-config --config ${toml proxied} | grep -q 'config ok'
+    ! grep -q xmpp_proxy ${toml { }}
+    touch $out
+  '';
 
   agent-module = pkgs.runCommand "xmpp-agent-module" { nativeBuildInputs = [ pkgs.jq ]; } ''
     echo '${describe { }}' > unit.json
