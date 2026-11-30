@@ -82,3 +82,41 @@ fn a_proxy_without_a_server_host_should_be_refused() {
     let result = load(&file, &Env::default());
     assert_eq!(invalid(&result), Some("xmpp_proxy"), "{result:?}");
 }
+
+#[test]
+fn an_empty_proxy_in_the_environment_should_be_refused_not_read_as_unset() {
+    // a sandbox whose only route is the proxy must not fall back to a direct connection
+    let env = Env {
+        xmpp_proxy: Some(String::new()),
+        ..Env::default()
+    };
+    let result = load(WITH_SERVER, &env);
+    assert_eq!(invalid(&result), Some("xmpp_proxy"), "{result:?}");
+    let file = format!("{WITH_SERVER}xmpp_proxy = \"127.0.0.1:3128\"\n");
+    let result = load(&file, &env);
+    assert_eq!(
+        invalid(&result),
+        Some("xmpp_proxy"),
+        "an empty value does not fall back to the file: {result:?}"
+    );
+}
+
+#[rstest]
+#[case::space("chat example.org")]
+#[case::slash("chat.example.org/x")]
+#[case::at("a@chat.example.org")]
+#[case::question_mark("chat.example.org?x")]
+#[case::hash("chat.example.org#x")]
+#[case::bracket("[chat.example.org]")]
+fn a_server_host_that_cannot_go_in_a_connect_line_should_be_refused_with_a_proxy(
+    #[case] host: &str,
+) {
+    let base = format!(
+        "jid = \"agent@chat.example.org\"\npassword_file = \"/run/secrets/xat\"\nallowed = [\"alice@chat.example.org\"]\nserver_host = \"{host}\"\n"
+    );
+    // without a proxy the value is as before: it fails at connect, not at load
+    assert!(load(&base, &Env::default()).is_ok(), "{host}");
+    let file = format!("{base}xmpp_proxy = \"127.0.0.1:3128\"\n");
+    let result = load(&file, &Env::default());
+    assert_eq!(invalid(&result), Some("server_host"), "{host}: {result:?}");
+}
