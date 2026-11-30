@@ -15,6 +15,14 @@
 
   outputs =
     inputs@{ flake-parts, ... }:
+    let
+      # A stable key: a host that imports the default module and a single module (or the default twice) sees one module, not two
+      # declarations of the same options.
+      withKey = key: module: {
+        inherit key;
+        imports = [ module ];
+      };
+    in
     flake-parts.lib.mkFlake { inherit inputs; } {
       systems = [
         "x86_64-linux"
@@ -25,13 +33,19 @@
       imports = [ inputs.treefmt-nix.flakeModule ];
 
       # The NixOS module of the rights service. It runs nothing by itself: a host enables it.
-      flake.nixosModules.xmpp-agent-rights = import ./nix/rights-module.nix { inherit (inputs) self; };
+      flake.nixosModules.xmpp-agent-rights = withKey "xmpp-agent-tools/nixosModules.xmpp-agent-rights" (
+        import ./nix/rights-module.nix { inherit (inputs) self; }
+      );
 
       # The NixOS module of the agent. It runs nothing by itself: a host enables it.
-      flake.nixosModules.xmpp-agent = import ./nix/agent-module.nix { inherit (inputs) self; };
+      flake.nixosModules.xmpp-agent = withKey "xmpp-agent-tools/nixosModules.xmpp-agent" (
+        import ./nix/agent-module.nix { inherit (inputs) self; }
+      );
 
       # The nix-darwin module of the agent: a launchd user agent. It runs nothing by itself: a host enables it.
-      flake.darwinModules.xmpp-agent = import ./nix/agent-darwin-module.nix { inherit (inputs) self; };
+      flake.darwinModules.xmpp-agent = withKey "xmpp-agent-tools/darwinModules.xmpp-agent" (
+        import ./nix/agent-darwin-module.nix { inherit (inputs) self; }
+      );
 
       # One import for a host: every module of the platform. The individual modules stay exported.
       flake.nixosModules.default.imports = [
@@ -50,7 +64,7 @@
           package =
             name:
             inputs.self.packages.${system}.${name}
-              or (throw "xmpp-agent-tools has no package ${name} for ${system}");
+              or (throw ((import ./nix/messages.nix).noPackage name system));
         in
         builtins.listToAttrs (
           map

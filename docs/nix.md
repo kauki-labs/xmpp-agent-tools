@@ -18,11 +18,11 @@ With the overlay (`nixpkgs.overlays = [ inputs.xmpp-agent-tools.overlays.default
 otherwise, so the overlay is optional.
 
 The overlay packages are built from this flake's pinned `nixpkgs`, not from yours: your overlays and your `nixpkgs` version do not change
-them, and they share no dependencies with your closure. To build everything from one `nixpkgs`, make the input follow it:
+them, because they are built from this flake's `nixpkgs`. To build everything from one `nixpkgs`, make the input follow it:
 `inputs.xmpp-agent-tools.inputs.nixpkgs.follows = "nixpkgs";`. On a platform outside the four below, using an overlay package fails with
 a message that names the platform.
 
-Both packages build for `x86_64-linux`, `aarch64-linux`, `x86_64-darwin` and `aarch64-darwin`.
+The packages build for `x86_64-linux`, `aarch64-linux`, `x86_64-darwin` and `aarch64-darwin`.
 
 ## Secrets
 
