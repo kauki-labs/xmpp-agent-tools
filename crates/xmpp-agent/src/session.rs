@@ -447,7 +447,10 @@ impl<C: Chat, L: Log> Session<C, L> {
             if !state.limiter.allow(now) {
                 return Some(Dropped::RateLimit);
             }
-            state.cap.admit(from_agent);
+            // the other place a human message resets the count, and so it needs the same `accepted` as the one above
+            if from_agent || accepted {
+                state.cap.admit(from_agent);
+            }
             None
         });
         if let Some(why) = refused {
