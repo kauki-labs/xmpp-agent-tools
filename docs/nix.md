@@ -51,6 +51,9 @@ existing user instead. On macOS the launchd user agent runs as the logged-in use
 | `user` (NixOS only) | string | `null` | Run as this user instead of a transient one. |
 | `outputPath` (macOS only) | string | `null` | File for the process's stdout and stderr. |
 
+On macOS, set `system.primaryUser` to the user that runs the agent: nix-darwin applies a per-user launchd agent to it, and the module
+refuses to evaluate without it. Every nix-darwin configuration also needs `system.stateVersion`.
+
 A `null` option is left out of the file, so the agent's own default applies. The keys and their defaults are in
 [session-loop.md](session-loop.md#config).
 
