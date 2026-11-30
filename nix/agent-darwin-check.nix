@@ -5,12 +5,13 @@
   pkgs,
   package,
   module,
+  defaultModule,
 }:
 let
   lib = pkgs.lib;
   # `host` is the part of the nix-darwin configuration outside the module: `evaluated` sets the primary user, as a real host must.
-  evaluatedOn =
-    host: extra:
+  evaluatedFrom =
+    mod: host: extra:
     lib.evalModules {
       modules = [
         (
@@ -38,8 +39,8 @@ let
           }
         )
         (
-          assert lib.assertMsg (module != null) "darwinModules.xmpp-agent is not exported";
-          module
+          assert lib.assertMsg (mod != null) "darwinModules.xmpp-agent is not exported";
+          mod
         )
         {
           services.xmpp-agent = {
@@ -57,6 +58,7 @@ let
         host
       ];
     };
+  evaluatedOn = evaluatedFrom module;
   evaluated = evaluatedOn { system.primaryUser = "user"; };
   render = extra: (evaluated extra).config.services.xmpp-agent.settings;
   toml = extra: (pkgs.formats.toml { }).generate "agent.toml" (render extra);
@@ -69,8 +71,24 @@ let
   messagesWithoutPrimaryUser = builtins.toJSON (
     map (a: a.message) (builtins.filter (a: !a.assertion) (evaluatedOn { } { }).config.assertions)
   );
+  # `darwinModules.default` must give the same agent as importing `darwinModules.xmpp-agent`.
+  agentVia =
+    m:
+    builtins.unsafeDiscardStringContext (
+      builtins.toJSON
+        (evaluatedFrom m { system.primaryUser = "user"; } { })
+        .config.launchd.user.agents.xmpp-agent.serviceConfig
+    );
+  defaultGivesTheAgent =
+    assert lib.assertMsg (defaultModule != null) "darwinModules.default is not exported";
+    agentVia defaultModule == agentVia module;
 in
 {
+  agent-darwin-default-module =
+    assert lib.assertMsg defaultGivesTheAgent
+      "darwinModules.default does not give the xmpp-agent launchd agent";
+    pkgs.runCommand "xmpp-agent-darwin-default-module" { } "touch $out";
+
   agent-darwin-module =
     pkgs.runCommand "xmpp-agent-darwin-module" { nativeBuildInputs = [ pkgs.jq ]; }
       ''

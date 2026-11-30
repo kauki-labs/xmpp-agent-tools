@@ -92,6 +92,11 @@
               inherit inputs pkgs;
               package = xat.agentPackage;
               module = inputs.self.darwinModules.xmpp-agent or null;
+              defaultModule = inputs.self.darwinModules.default or null;
+            }
+            // import ./nix/default-modules-check.nix {
+              inherit inputs pkgs;
+              module = inputs.self.nixosModules.default or null;
             }
             // import ./nix/overlay-check.nix {
               inherit inputs pkgs;
