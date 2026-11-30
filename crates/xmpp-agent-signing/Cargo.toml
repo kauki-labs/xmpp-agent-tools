@@ -1,0 +1,18 @@
+[package]
+name = "xmpp-agent-signing"
+version = "0.1.0"
+description = "Verification of clear-signed chat messages from a human, with the replay rules of the agent"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "xmpp_agent_signing"
+
+[dependencies]
+libc.workspace = true
+pgp = "0.21.1"
+
+[dev-dependencies]
+rstest.workspace = true
