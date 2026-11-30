@@ -121,9 +121,12 @@ let
     }
     {
       name = "the refusal does not repeat the value";
-      ok = !(lib.hasInfix "s3cret" (
-        builtins.toJSON (map (a: a.message) (ours (proxied // { xmppProxy = "user:s3cret@127.0.0.1:3128"; })))
-      ));
+      ok =
+        !(lib.hasInfix "s3cret" (
+          builtins.toJSON (
+            map (a: a.message) (ours (proxied // { xmppProxy = "user:s3cret@127.0.0.1:3128"; }))
+          )
+        ));
     }
     {
       name = "https and socks are refused";

@@ -209,9 +209,33 @@ in
         cfg.xmppProxy == null
         || (
           let
-            m = builtins.match "(http://)?(\\[[0-9a-fA-F:.]+\\]|[A-Za-z0-9._-]+):([1-9][0-9]{0,4})" cfg.xmppProxy;
+            rest = lib.removePrefix "http://" cfg.xmppProxy;
+            parts = lib.splitString ":" rest;
+            port = lib.last parts;
+            host = lib.concatStringsSep ":" (lib.init parts);
           in
-          m != null && lib.toInt (builtins.elemAt m 2) <= 65535
+          !(lib.hasInfix "://" rest)
+          && !(builtins.any (c: builtins.elem c [
+            "@"
+            "/"
+            "?"
+            "#"
+            " "
+            "\t"
+            "\n"
+            "\r"
+          ]) (lib.stringToCharacters rest))
+          && builtins.length parts >= 2
+          && host != ""
+          && (
+            if lib.hasPrefix "[" host then
+              lib.hasSuffix "]" host && builtins.stringLength host > 2
+            else
+              !(lib.hasInfix ":" host)
+          )
+          && builtins.match "[1-9][0-9]*" port != null
+          && builtins.stringLength port <= 5
+          && lib.toInt port <= 65535
         );
       message = "xmpp-agent: xmppProxy is HOST:PORT or http://HOST:PORT, with no user name, password, path or other scheme.";
     }
