@@ -78,6 +78,8 @@
           # The workspace build: the libraries and the binaries (`xmpp-agent-rooms`).
           packages.default = xat.package;
           packages.xmpp-agent-rights = xat.rightsPackage;
+          packages.xmpp-agent = xat.agentPackage;
+          packages.xmpp-agent-provision = xat.provisionPackage;
 
           # `nix run .#audit`: cargo audit against a fresh clone of the RustSec database (the weekly workflow runs it).
           apps.audit = {
