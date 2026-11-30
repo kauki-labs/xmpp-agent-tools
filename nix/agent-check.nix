@@ -15,7 +15,10 @@ let
     inputs.nixpkgs.lib.nixosSystem {
       inherit system;
       modules = [
-        (assert lib.assertMsg (module != null) "nixosModules.xmpp-agent is not exported"; module)
+        (
+          assert lib.assertMsg (module != null) "nixosModules.xmpp-agent is not exported";
+          module
+        )
         {
           services.xmpp-agent = {
             enable = true;
@@ -55,8 +58,7 @@ let
     );
   render = extra: (evaluated extra).config.services.xmpp-agent.settings;
   toml = extra: (pkgs.formats.toml { }).generate "agent.toml" (render extra);
-  failed =
-    extra: builtins.filter (a: !a.assertion) (evaluated extra).config.assertions;
+  failed = extra: builtins.filter (a: !a.assertion) (evaluated extra).config.assertions;
   messages = extra: builtins.toJSON (map (a: a.message) (failed extra));
 in
 {
