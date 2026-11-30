@@ -109,14 +109,14 @@ in
         description = "Bare JID to the file with that person's OpenPGP public key. Signing is off while empty.";
       };
       windowSecs = mkOption {
-        type = types.nullOr types.ints.positive;
+        type = types.nullOr (types.ints.between 1 3600);
         default = null;
-        description = "How old a signed message may be, in seconds. The agent's default when null.";
+        description = "How old a signed message may be, in seconds, 1 to 3600. The agent's default when null.";
       };
       skewSecs = mkOption {
-        type = types.nullOr types.ints.unsigned;
+        type = types.nullOr (types.ints.between 1 300);
         default = null;
-        description = "How far ahead of the agent's clock a signature may be, in seconds. The agent's default when null.";
+        description = "How far ahead of the agent's clock a signature may be, in seconds, 1 to 300. The agent's default when null.";
       };
       requireSignedApprovals = mkOption {
         type = types.nullOr types.bool;

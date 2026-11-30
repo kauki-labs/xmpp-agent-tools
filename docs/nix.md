@@ -40,11 +40,11 @@ existing user instead. On macOS the launchd user agent runs as the logged-in use
 | `agentCommand`, `agentArgs` | package or string, list | `null`, `[]` | The coding agent and its arguments. |
 | `cwd` | string | required | Working directory of the coding agent. It must exist. |
 | `allowed`, `approvers` | list of JIDs | `[]` | Who may talk to the agent, who may approve tool use. |
-| `approvalTimeoutSecs` | int | `null` | Seconds an approval waits. |
+| `approvalTimeoutSecs` | int, 1 to 86400 | `null` | Seconds an approval waits. |
 | `logPath` | string | `null` | The agent's operational log. |
 | `chat`, `joinRooms` | `dm` or `rooms`, list | `null`, `[]` | Where the agent talks to people. |
 | `signing.keys` | JID to key file | `{}` | OpenPGP public keys per JID; signing is off while empty. See [signed-messages.md](signed-messages.md). |
-| `signing.windowSecs`, `signing.skewSecs` | int | `null` | Signature freshness window and clock skew. |
+| `signing.windowSecs`, `signing.skewSecs` | int, 1 to 3600 and 1 to 300 | `null` | Signature freshness window and clock skew, in seconds. |
 | `signing.requireSignedApprovals`, `signing.requireSignedPrompts` | bool | `null` (off) | Refuse unsigned approvals or prompts. |
 | `directory.document` | string | `null` | The directory document (a file or an https URL). |
 | `metricsListen` | string | `null` | Address of the metrics endpoint; off when `null`. |
@@ -116,7 +116,8 @@ A `null` option is left out of the file, so the agent's own default applies. The
 1. The flake's own checks run `--check-config` against the rendered file with a placeholder password. On a host, find the file in the
    unit (`systemctl cat xmpp-agent` on NixOS, the argument after `--config` in the plist on macOS) and run
    `XAT_PASSWORD_FILE=<your password file> xmpp-agent --check-config --config <that file>`. It prints `config ok` and exits 0.
-2. Send the agent a message from an `allowed` JID and send `/status`.
+2. Send the agent a message from an `allowed` JID and send `/status`. A client that keeps slash commands for itself (Gajim) needs
+   `!status` or `//status` instead; the agent takes all three prefixes.
 
 ## Not covered
 
