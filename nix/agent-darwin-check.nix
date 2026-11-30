@@ -67,9 +67,7 @@ let
   messages = extra: builtins.toJSON (map (a: a.message) (failed extra));
   # Without a primary user nix-darwin refuses a per-user launchd agent; the module says so in its own words.
   messagesWithoutPrimaryUser = builtins.toJSON (
-    map (a: a.message) (
-      builtins.filter (a: !a.assertion) (evaluatedOn { } { }).config.assertions
-    )
+    map (a: a.message) (builtins.filter (a: !a.assertion) (evaluatedOn { } { }).config.assertions)
   );
 in
 {
