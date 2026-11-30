@@ -67,6 +67,11 @@
               package = xat.rightsPackage;
               module = inputs.self.nixosModules.xmpp-agent-rights;
             }
+            // import ./nix/agent-check.nix {
+              inherit inputs pkgs;
+              package = xat.agentPackage;
+              module = inputs.self.nixosModules.xmpp-agent or null;
+            }
             // import ./nix/packages-check.nix {
               inherit pkgs;
               packages = config.packages;
