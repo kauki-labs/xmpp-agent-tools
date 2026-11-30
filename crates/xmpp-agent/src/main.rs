@@ -69,6 +69,11 @@ fn read_env() -> Env {
         room_nick: var("XAT_ROOM_NICK"),
         room_rate_limit: var("XAT_ROOM_RATE_LIMIT"),
         agent_turn_cap: var("XAT_AGENT_TURN_CAP"),
+        signing_keys: var("XAT_SIGNING_KEYS"),
+        signing_window_secs: var("XAT_SIGNING_WINDOW_SECS"),
+        signing_skew_secs: var("XAT_SIGNING_SKEW_SECS"),
+        require_signed_approvals: var("XAT_REQUIRE_SIGNED_APPROVALS"),
+        require_signed_prompts: var("XAT_REQUIRE_SIGNED_PROMPTS"),
         metrics_listen: var("XAT_METRICS_LISTEN"),
     }
 }

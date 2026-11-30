@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep};
 use xmpp_agent::chat::{Chat, ChatError};
-use xmpp_agent::config::{ChatMode, PermissionMode, Secret, Settings};
+use xmpp_agent::config::{ChatMode, PermissionMode, Secret, Settings, SigningSettings};
 use xmpp_agent::log::{Log, LogEvent};
 use xmpp_agent::metrics::Metrics;
 use xmpp_agent::session::{Session, SessionError};
@@ -186,6 +186,7 @@ pub fn settings() -> Settings {
         room_rate_limit: 6,
         agent_turn_cap: 2,
         metrics_listen: None,
+        signing: SigningSettings::default(),
     }
 }
 
