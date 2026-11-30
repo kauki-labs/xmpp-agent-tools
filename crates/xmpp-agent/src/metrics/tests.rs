@@ -487,7 +487,10 @@ async fn the_endpoint_should_refuse_connections_over_the_cap_and_serve_again_whe
         if reply.starts_with("HTTP/1.1 200 OK") {
             break;
         }
-        assert!(std::time::Instant::now() < deadline, "never served again: {reply}");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "never served again: {reply}"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }

@@ -501,7 +501,8 @@ async fn no_series_should_carry_the_text_of_a_message() {
 }
 
 #[tokio::test]
-async fn chatter_from_a_stranger_should_count_as_not_addressed_and_only_a_request_as_sender_not_allowed() {
+async fn chatter_from_a_stranger_should_count_as_not_addressed_and_only_a_request_as_sender_not_allowed()
+ {
     let rig = Rig::start_room(room_settings(), ROOM).await;
     rig.groupchat(ROOM, "carol", Some(&phone(CAROL)), "good morning all")
         .await;

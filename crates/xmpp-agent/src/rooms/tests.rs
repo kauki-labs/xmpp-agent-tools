@@ -387,7 +387,11 @@ async fn a_full_inbox_should_not_keep_a_free_one_from_its_event() {
     assert_eq!(rx.recv().await, Some(presence()));
 }
 
-fn inbox(room: &str, metrics: &Metrics, capacity: usize) -> (Inbox, tokio::sync::mpsc::Receiver<Event>) {
+fn inbox(
+    room: &str,
+    metrics: &Metrics,
+    capacity: usize,
+) -> (Inbox, tokio::sync::mpsc::Receiver<Event>) {
     let (tx, rx) = tokio::sync::mpsc::channel(capacity);
     let scope = metrics.scope(Some(room));
     (
