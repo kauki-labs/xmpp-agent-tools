@@ -411,6 +411,9 @@ async fn the_endpoint_should_answer_get_metrics_with_the_text_format() {
 #[case("POST /metrics HTTP/1.1\r\nContent-Length: 0\r\n\r\n", "405")]
 #[case("DELETE /metrics HTTP/1.1\r\n\r\n", "405")]
 #[case("garbage\r\n\r\n", "400")]
+#[case("GET /metrics SPDY/3\r\n\r\n", "400")]
+#[case(" /metrics HTTP/1.1\r\n\r\n", "400")]
+#[case("GET /metrics HTTP/1.1 extra\r\n\r\n", "400")]
 #[tokio::test]
 async fn the_endpoint_should_refuse_anything_but_get_metrics(
     #[case] request: &str,
@@ -493,4 +496,24 @@ async fn the_endpoint_should_refuse_connections_over_the_cap_and_serve_again_whe
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+#[tokio::test]
+async fn a_request_that_arrives_in_pieces_should_be_answered_when_it_is_complete() {
+    let m = rooms();
+    let address = endpoint(&m).await;
+    let mut stream = TcpStream::connect(address).await.expect("connect");
+    stream.write_all(b"GET /met").await.expect("write");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    stream
+        .write_all(b"rics HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .expect("write");
+    let mut out = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut out))
+        .await
+        .expect("closed")
+        .expect("read");
+    let reply = String::from_utf8_lossy(&out);
+    assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
 }

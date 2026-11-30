@@ -317,3 +317,52 @@ fn a_running_binary_should_serve_the_counters_on_the_configured_address_and_nowh
         "{reply}"
     );
 }
+
+#[test]
+fn a_running_room_mode_binary_should_label_its_series_with_the_configured_rooms_only() {
+    use std::io::{Read, Write};
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let server_port = silent.local_addr().expect("address").port();
+    let metrics_port = free_port();
+    let path = write_config(
+        "metrics-rooms",
+        &format!(
+            "{GOOD}chat = \"rooms\"\njoin_rooms = [\"plans@rooms.chat.example.org\"]\nserver_host = \"127.0.0.1\"\nserver_port = {server_port}\nmetrics_listen = \"127.0.0.1:{metrics_port}\"\n"
+        ),
+    );
+    let mut child = Command::new(BIN)
+        .args(["--config", path.to_str().expect("utf8")])
+        .env_clear()
+        .env("XAT_PASSWORD", "pw-for-the-scrape-test")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+    let address = format!("127.0.0.1:{metrics_port}");
+    let started = std::time::Instant::now();
+    let reply = loop {
+        match std::net::TcpStream::connect(&address) {
+            Ok(mut stream) => {
+                stream
+                    .write_all(b"GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n")
+                    .expect("write");
+                let mut out = String::new();
+                stream.read_to_string(&mut out).expect("read");
+                break out;
+            }
+            Err(_) if started.elapsed() < std::time::Duration::from_secs(20) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                panic!("the endpoint never came up: {error}");
+            }
+        }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        reply.contains("xmppagent_busy_sessions{room=\"plans@rooms.chat.example.org\"} 0\n"),
+        "{reply}"
+    );
+}

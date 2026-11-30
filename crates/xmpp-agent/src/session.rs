@@ -530,15 +530,14 @@ impl<C: Chat, L: Log> Session<C, L> {
             return;
         };
         self.turns.push_back(sender.to_owned());
-        self.metrics.set_busy(true);
         self.typing(sender, "composing").await;
         let sent = agent.prompt(text).await;
         if sent.is_ok() {
             self.metrics.turn_started();
+            self.metrics.set_busy(true);
         }
         if let Err(error) = sent {
             self.turns.pop_back();
-            self.metrics.set_busy(!self.turns.is_empty());
             match error {
                 AcpError::Exited => self.agent_gone("the agent has exited".to_owned()).await,
                 other => self.log.record(&LogEvent::Error {
