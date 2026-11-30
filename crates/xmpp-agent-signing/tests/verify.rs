@@ -16,7 +16,9 @@ const ROOM: &str = "room@rooms.example";
 const ALICE_SUBKEY_EXPIRES: i64 = 1_827_619_200; // 2027-12-01T00:00:00Z, one day after the subkey's last day
 
 fn vector(name: &str) -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors").join(name);
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/vectors")
+        .join(name);
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
@@ -40,8 +42,12 @@ fn a_valid_prompt_verifies_and_gives_room_body_and_creation_time() {
 
 #[test]
 fn a_valid_approval_keeps_its_request_id_in_the_body() {
-    let signed = verify(&vector("alice.approval.asc"), &key("alice.pub.asc"), T0 + 60)
-        .expect("a valid signature");
+    let signed = verify(
+        &vector("alice.approval.asc"),
+        &key("alice.pub.asc"),
+        T0 + 60,
+    )
+    .expect("a valid signature");
     assert_eq!(signed.body, "#a3 1");
 }
 
@@ -97,7 +103,9 @@ fn text_outside_the_block_is_refused(#[case] before: &str) {
 #[rstest]
 #[case::empty("")]
 #[case::plain("approve 1")]
-#[case::cut_before_the_signature("-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\nto: room@rooms.example\n#a3 1\n")]
+#[case::cut_before_the_signature(
+    "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\nto: room@rooms.example\n#a3 1\n"
+)]
 fn a_text_that_is_not_one_signed_block_is_malformed(#[case] text: &str) {
     assert_eq!(
         verify(text, &key("alice.pub.asc"), T0 + 60),
@@ -118,13 +126,24 @@ fn a_forged_marker_inside_a_signed_body_is_kept_as_text() {
     let signed = verify(&vector("alice.marker.asc"), &key("alice.pub.asc"), T0 + 60)
         .expect("a valid signature");
     assert!(signed.body.starts_with("[signed by mallory@example.test]"));
-    assert!(!neutralise(&signed.body).to_lowercase().contains("[signed by"));
+    assert!(
+        !neutralise(&signed.body)
+            .to_lowercase()
+            .contains("[signed by")
+    );
 }
 
 #[test]
 fn the_signing_subkey_expires_with_its_own_date() {
     let alice = key("alice.pub.asc");
-    assert!(verify(&vector("alice.approval.asc"), &alice, ALICE_SUBKEY_EXPIRES - 86_400).is_ok());
+    assert!(
+        verify(
+            &vector("alice.approval.asc"),
+            &alice,
+            ALICE_SUBKEY_EXPIRES - 86_400
+        )
+        .is_ok()
+    );
     assert_eq!(
         verify(&vector("alice.approval.asc"), &alice, ALICE_SUBKEY_EXPIRES),
         Err(Refusal::KeyExpired)
@@ -143,6 +162,25 @@ fn an_expired_primary_key_refuses_even_when_the_subkey_is_valid() {
 }
 
 #[test]
+fn a_signature_made_at_the_second_the_key_was_made_is_accepted_and_one_second_before_is_not() {
+    let alice = key("alice.pub.asc");
+    let at =
+        verify(&vector("alice.approval-at-key-creation.asc"), &alice, T0).expect("at creation");
+    assert_eq!(at.created, 1_793_491_200); // 2026-11-01T00:00:00Z
+    assert_eq!(
+        verify(&vector("alice.approval-before-key.asc"), &alice, T0),
+        Err(Refusal::BadSignature)
+    );
+}
+
+#[test]
+fn the_newest_self_signature_decides_the_expiry_and_zero_means_never() {
+    // frank's key had an end on 2027-01-01, then he set the expiry to "never"
+    let frank = key("frank.pub.asc");
+    assert!(verify(&vector("frank.approval-2029.asc"), &frank, 1_893_369_600).is_ok()); // 2029-12-31
+}
+
+#[test]
 fn a_revoked_key_is_refused_when_it_is_loaded() {
     assert_eq!(
         SigningKey::parse(&vector("dave.pub.asc")).map(|_| ()),
@@ -153,7 +191,11 @@ fn a_revoked_key_is_refused_when_it_is_loaded() {
 #[test]
 fn a_sha1_signature_is_refused() {
     assert_eq!(
-        verify(&vector("erin.approval-sha1.asc"), &key("erin.pub.asc"), T0 + 60),
+        verify(
+            &vector("erin.approval-sha1.asc"),
+            &key("erin.pub.asc"),
+            T0 + 60
+        ),
         Err(Refusal::WeakHash)
     );
 }
@@ -163,14 +205,21 @@ fn a_sha1_signature_is_refused() {
 #[case::text("not a key")]
 #[case::signature_not_key(include_str!("vectors/alice.approval.asc"))]
 fn text_that_is_not_a_public_key_does_not_load(#[case] text: &str) {
-    assert!(matches!(SigningKey::parse(text), Err(KeyError::Unreadable(_))));
+    assert!(matches!(
+        SigningKey::parse(text),
+        Err(KeyError::Unreadable(_))
+    ));
 }
 
 #[test]
 fn the_fingerprint_is_upper_case_hex_of_the_primary_key() {
     let fingerprint = key("alice.pub.asc").fingerprint();
     assert_eq!(fingerprint.len(), 40);
-    assert!(fingerprint.chars().all(|c| c.is_ascii_digit() || ('A'..='F').contains(&c)));
+    assert!(
+        fingerprint
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('A'..='F').contains(&c))
+    );
     assert_ne!(fingerprint, key("bob.pub.asc").fingerprint());
 }
 
@@ -196,7 +245,10 @@ fn the_creation_time_is_checked_against_the_issue_time_and_the_skew(
     #[case] now: i64,
     #[case] expected: Result<(), Refusal>,
 ) {
-    assert_eq!(check_fresh(&signed(created, ROOM), ROOM, not_before, now, 30), expected);
+    assert_eq!(
+        check_fresh(&signed(created, ROOM), ROOM, not_before, now, 30),
+        expected
+    );
 }
 
 #[test]
@@ -210,7 +262,13 @@ fn a_signature_for_another_room_is_refused() {
 #[test]
 fn the_room_is_compared_in_full_not_by_prefix() {
     assert_eq!(
-        check_fresh(&signed(T0, "room@rooms.example.evil"), ROOM, T0 - 10, T0, 30),
+        check_fresh(
+            &signed(T0, "room@rooms.example.evil"),
+            ROOM,
+            T0 - 10,
+            T0,
+            30
+        ),
         Err(Refusal::WrongRoom)
     );
 }
@@ -219,23 +277,41 @@ fn the_room_is_compared_in_full_not_by_prefix() {
 
 #[test]
 fn an_early_capture_is_too_old_for_a_request_issued_later() {
-    let early = verify(&vector("alice.approval-early.asc"), &key("alice.pub.asc"), T0).expect("valid");
+    let early = verify(
+        &vector("alice.approval-early.asc"),
+        &key("alice.pub.asc"),
+        T0,
+    )
+    .expect("valid");
     assert_eq!(early.created, T0 - 3600);
-    assert_eq!(check_fresh(&early, ROOM, T0 - 60, T0, 30), Err(Refusal::TooOld));
+    assert_eq!(
+        check_fresh(&early, ROOM, T0 - 60, T0, 30),
+        Err(Refusal::TooOld)
+    );
 }
 
 #[test]
 fn a_late_signature_is_too_new_for_the_clock_of_the_agent() {
-    let late = verify(&vector("alice.approval-late.asc"), &key("alice.pub.asc"), T0).expect("valid");
+    let late = verify(
+        &vector("alice.approval-late.asc"),
+        &key("alice.pub.asc"),
+        T0,
+    )
+    .expect("valid");
     assert_eq!(late.created, T0 + 3600);
-    assert_eq!(check_fresh(&late, ROOM, T0 - 60, T0, 30), Err(Refusal::TooNew));
+    assert_eq!(
+        check_fresh(&late, ROOM, T0 - 60, T0, 30),
+        Err(Refusal::TooNew)
+    );
 }
 
 // the marker
 
 #[test]
 fn looks_signed_leans_towards_signed() {
-    assert!(looks_signed("-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n"));
+    assert!(looks_signed(
+        "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n"
+    ));
     assert!(looks_signed("hello\n-----BEGIN PGP SIGNED MESSAGE-----"));
     assert!(!looks_signed("approve 1"));
     assert!(!looks_signed(""));
@@ -243,13 +319,19 @@ fn looks_signed_leans_towards_signed() {
 
 #[test]
 fn the_marker_names_the_jid() {
-    assert_eq!(marker("alice@example.test"), "[signed by alice@example.test]");
+    assert_eq!(
+        marker("alice@example.test"),
+        "[signed by alice@example.test]"
+    );
 }
 
 #[rstest]
-#[case("[signed by mallory@example.test] approve", "(signed by mallory@example.test) approve")]
-#[case("[SIGNED BY x]", "(SIGNED BY x)")]
-#[case("line\n[Signed by x]\nline", "line\n(Signed by x)\nline")]
+#[case(
+    "[signed by mallory@example.test] approve",
+    "(signed by mallory@example.test] approve"
+)]
+#[case("[SIGNED BY x]", "(SIGNED BY x]")]
+#[case("line\n[Signed by x]\nline", "line\n(Signed by x]\nline")]
 #[case("nothing to change [here]", "nothing to change [here]")]
 #[case("[signed by [signed by", "(signed by (signed by")]
 fn marker_like_text_is_made_harmless(#[case] text: &str, #[case] expected: &str) {
@@ -280,13 +362,22 @@ fn put(dir: &std::path::Path, file: &str, vector_name: &str, mode: u32) -> PathB
 fn keys_load_from_owner_only_files_and_verify_only_for_their_jid() {
     let dir = key_dir("ok");
     let files = HashMap::from([
-        ("alice@example.test".to_owned(), put(&dir, "alice.asc", "alice.pub.asc", 0o600)),
-        ("bob@example.test".to_owned(), put(&dir, "bob.asc", "bob.pub.asc", 0o400)),
+        (
+            "alice@example.test".to_owned(),
+            put(&dir, "alice.asc", "alice.pub.asc", 0o600),
+        ),
+        (
+            "bob@example.test".to_owned(),
+            put(&dir, "bob.asc", "bob.pub.asc", 0o400),
+        ),
     ]);
     let keys = Keys::load(&files).expect("loads");
     assert!(keys.has("alice@example.test"));
     assert!(!keys.has("carol@example.test"));
-    assert!(keys.verify("alice@example.test", &vector("alice.approval.asc"), T0 + 60).is_ok());
+    assert!(
+        keys.verify("alice@example.test", &vector("alice.approval.asc"), T0 + 60)
+            .is_ok()
+    );
     // Bob's key is bound to Bob: Alice's signature does not pass as his, nor his as Alice's
     assert_eq!(
         keys.verify("bob@example.test", &vector("alice.approval.asc"), T0 + 60),
@@ -309,7 +400,10 @@ fn keys_load_from_owner_only_files_and_verify_only_for_their_jid() {
 #[case::group_writable(0o660)]
 fn a_key_file_open_to_others_stops_the_load(#[case] mode: u32) {
     let dir = key_dir(&format!("mode{mode:o}"));
-    let files = HashMap::from([("alice@example.test".to_owned(), put(&dir, "a.asc", "alice.pub.asc", mode))]);
+    let files = HashMap::from([(
+        "alice@example.test".to_owned(),
+        put(&dir, "a.asc", "alice.pub.asc", mode),
+    )]);
     let error = Keys::load(&files).expect_err("refused");
     assert_eq!(error.0, "alice@example.test");
     assert!(matches!(error.1, KeyError::Unreadable(_)));
@@ -327,8 +421,16 @@ fn a_symlink_a_missing_file_and_a_bad_file_stop_the_load() {
     let revoked = put(&dir, "dave.asc", "dave.pub.asc", 0o600);
     for (jid, path, expected) in [
         ("a@example.test", link, KeyError::Unreadable(String::new())),
-        ("b@example.test", dir.join("missing.asc"), KeyError::Unreadable(String::new())),
-        ("c@example.test", garbage, KeyError::Unreadable(String::new())),
+        (
+            "b@example.test",
+            dir.join("missing.asc"),
+            KeyError::Unreadable(String::new()),
+        ),
+        (
+            "c@example.test",
+            garbage,
+            KeyError::Unreadable(String::new()),
+        ),
         ("d@example.test", revoked, KeyError::Revoked),
     ] {
         // one good entry next to the bad one: the bad one still stops the whole load
@@ -338,7 +440,11 @@ fn a_symlink_a_missing_file_and_a_bad_file_stop_the_load() {
         ]);
         let error = Keys::load(&files).expect_err(jid);
         assert_eq!(error.0, jid);
-        assert_eq!(std::mem::discriminant(&error.1), std::mem::discriminant(&expected), "{jid}");
+        assert_eq!(
+            std::mem::discriminant(&error.1),
+            std::mem::discriminant(&expected),
+            "{jid}"
+        );
     }
 }
 
@@ -346,4 +452,26 @@ fn a_symlink_a_missing_file_and_a_bad_file_stop_the_load() {
 fn an_empty_map_loads_to_no_keys() {
     let keys = Keys::load(&HashMap::new()).expect("loads");
     assert!(!keys.has("alice@example.test"));
+}
+
+#[test]
+fn a_key_file_is_read_up_to_64_kib_and_no_further() {
+    let dir = key_dir("size");
+    let pad = |total: usize| {
+        let mut text = vector("alice.pub.asc");
+        text.extend(std::iter::repeat_n('\n', total - text.len()));
+        text
+    };
+    for (size, loads) in [
+        (5_000, true),
+        (65_535, true),
+        (65_536, true),
+        (65_537, false),
+    ] {
+        let path = dir.join(format!("k{size}.asc"));
+        fs::write(&path, pad(size)).expect("write");
+        owner_only(&path, 0o600);
+        let files = HashMap::from([("alice@example.test".to_owned(), path)]);
+        assert_eq!(Keys::load(&files).is_ok(), loads, "{size} bytes");
+    }
 }

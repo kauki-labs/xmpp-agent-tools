@@ -35,6 +35,12 @@ g --faked-system-time 20261101T000000 --quick-gen-key 'Erin <erin@example.test>'
 E=$(g --list-keys --with-colons erin@example.test | awk -F: '/^fpr/{print $10; exit}')
 g --armor --export "$E" > "$out/erin.pub.asc"
 
+# frank: his key expired once; he then set the expiry to "never", which writes a self-signature with an expiry of 0
+g --faked-system-time 20261101T000000 --quick-gen-key 'Frank <frank@example.test>' ed25519 sign 2027-01-01
+F=$(g --list-keys --with-colons frank@example.test | awk -F: '/^fpr/{print $10; exit}')
+g --faked-system-time 20261110T000000 --quick-set-expire "$F" 0
+g --armor --export "$F" > "$out/frank.pub.asc"
+
 w=$(mktemp -d /tmp/xat-msg.XXXX)
 printf 'to: room@rooms.example\nhello agent\n' > "$w/prompt"
 printf 'to: room@rooms.example\n#a3 1\n' > "$w/approval"
@@ -50,6 +56,9 @@ sign "$A" $T0 "$w/marker"    "$out/alice.marker.asc"
 sign "$A" $T0 "$w/trailing"  "$out/alice.trailing.asc"
 sign "$A" 20261130T110000 "$w/approval" "$out/alice.approval-early.asc"
 sign "$A" 20261130T130000 "$w/approval" "$out/alice.approval-late.asc"
+sign "$A" 20261101T000000 "$w/approval" "$out/alice.approval-at-key-creation.asc"
+sign "$A" 20261031T235959 "$w/approval" "$out/alice.approval-before-key.asc" --ignore-time-conflict --ignore-valid-from || true
+sign "$F" 20290101T000000 "$w/approval" "$out/frank.approval-2029.asc"
 sign "$B" $T0 "$w/approval"  "$out/bob.approval.asc"
 sign "$C" $T0 "$w/approval"  "$out/carol.approval.asc"   # signed while the primary key was still valid
 sign "$D" $T0 "$w/approval"  "$out/dave.approval.asc"

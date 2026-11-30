@@ -5,11 +5,27 @@
 //! pure: the time is an argument, and the only I/O is loading a key file.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::fs::OpenOptions;
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::PathBuf;
+
+use pgp::composed::{CleartextSignedMessage, Deserializable, SignedPublicKey};
+use pgp::crypto::hash::HashAlgorithm;
+use pgp::packet::{Signature, SignatureType};
+use pgp::types::KeyDetails;
+
+/// The largest key file read. A public key with a few subkeys is a few KiB.
+const MAX_KEY_FILE: u64 = 64 * 1024;
+
+/// The start of the marker the agent puts before a verified message.
+const MARKER_START: &str = "[signed by";
 
 /// A public key bound to one JID.
 #[derive(Debug, Clone)]
-pub struct SigningKey {}
+pub struct SigningKey {
+    cert: SignedPublicKey,
+}
 
 /// Why a key file was not accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,36 +74,215 @@ pub struct Signed {
 
 impl SigningKey {
     /// Parse one armored public key. A revoked key is an error, so a bad file stops the start of the agent.
-    pub fn parse(_armored: &str) -> Result<Self, KeyError> {
-        Err(KeyError::Unreadable("not implemented".to_owned()))
+    pub fn parse(armored: &str) -> Result<Self, KeyError> {
+        let unreadable = |what: &str| KeyError::Unreadable(what.to_owned());
+        let (cert, _) = SignedPublicKey::from_string(armored)
+            .map_err(|_| unreadable("not one armored public key"))?;
+        if !cert.details.revocation_signatures.is_empty() {
+            return Err(KeyError::Revoked);
+        }
+        Ok(Self { cert })
     }
 
-    /// The fingerprint in upper-case hex.
+    /// The fingerprint of the primary key in upper-case hex.
     pub fn fingerprint(&self) -> String {
-        String::new()
+        self.cert
+            .primary_key
+            .fingerprint()
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02X}"))
+            .collect()
     }
 }
 
 /// `true` when the text asks to be treated as signed: it holds the start of a clear-signed block anywhere.
-pub fn looks_signed(_text: &str) -> bool {
-    false
+pub fn looks_signed(text: &str) -> bool {
+    text.contains("BEGIN PGP SIGNED MESSAGE")
 }
 
 /// Verify a clear-signed text against a key at `now` (seconds since the epoch).
-pub fn verify(_text: &str, _key: &SigningKey, _now: i64) -> Result<Signed, Refusal> {
-    Err(Refusal::Malformed)
+pub fn verify(text: &str, key: &SigningKey, now: i64) -> Result<Signed, Refusal> {
+    let text = single_block(text)?;
+    let (message, _) =
+        CleartextSignedMessage::from_string(&text).map_err(|_| Refusal::Malformed)?;
+    let [signature] = message.signatures() else {
+        return Err(Refusal::Malformed);
+    };
+    if !strong(signature.hash_alg()) {
+        return Err(Refusal::WeakHash);
+    }
+    let created = signature.created().ok_or(Refusal::NoCreationTime)?;
+    let created = i64::from(created.as_secs());
+    let signer = key.signer(&message).ok_or(Refusal::BadSignature)?;
+    if !signer.may_sign {
+        return Err(Refusal::BadSignature);
+    }
+    if created < signer.created {
+        return Err(Refusal::BadSignature);
+    }
+    if key.expired(now) || signer.expired(now) {
+        return Err(Refusal::KeyExpired);
+    }
+    let (to, body) = envelope(&message.signed_text())?;
+    Ok(Signed { to, body, created })
+}
+
+/// The text as one block: it starts with the block and ends with its signature, and holds no second block.
+fn single_block(text: &str) -> Result<String, Refusal> {
+    let text = text.trim().replace("\r\n", "\n");
+    let starts: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("-----BEGIN") || line.starts_with("-----END"))
+        .collect();
+    let shape = [
+        "-----BEGIN PGP SIGNED MESSAGE-----",
+        "-----BEGIN PGP SIGNATURE-----",
+        "-----END PGP SIGNATURE-----",
+    ];
+    let ends_right = text.lines().last().is_some_and(|line| line == shape[2]);
+    if starts != shape || !ends_right || !text.starts_with(shape[0]) {
+        return Err(Refusal::Malformed);
+    }
+    Ok(text)
+}
+
+/// SHA-256 or stronger.
+fn strong(hash: Option<HashAlgorithm>) -> bool {
+    matches!(
+        hash,
+        Some(
+            HashAlgorithm::Sha256
+                | HashAlgorithm::Sha384
+                | HashAlgorithm::Sha512
+                | HashAlgorithm::Sha3_256
+                | HashAlgorithm::Sha3_512
+        )
+    )
+}
+
+/// `to: <room>` on the first line, the message after it.
+fn envelope(signed_text: &str) -> Result<(String, String), Refusal> {
+    let text = signed_text.replace("\r\n", "\n");
+    let (first, rest) = text.split_once('\n').ok_or(Refusal::Malformed)?;
+    let to = first
+        .strip_prefix("to:")
+        .map(str::trim)
+        .filter(|to| !to.is_empty());
+    let body = rest.trim_end();
+    match to {
+        Some(to) if !body.trim().is_empty() => Ok((to.to_owned(), body.to_owned())),
+        _ => Err(Refusal::Malformed),
+    }
+}
+
+/// One key of a certificate that can have signed the message.
+struct Signer {
+    may_sign: bool,
+    created: i64,
+    expires: Option<i64>,
+}
+
+impl Signer {
+    fn expired(&self, now: i64) -> bool {
+        self.expires.is_some_and(|end| now >= end)
+    }
+}
+
+impl SigningKey {
+    /// The key of the certificate, the primary one or a subkey, that verifies the message.
+    fn signer(&self, message: &CleartextSignedMessage) -> Option<Signer> {
+        let cert = &self.cert;
+        if message.verify(&cert.primary_key).is_ok() {
+            let sigs = cert
+                .details
+                .users
+                .iter()
+                .flat_map(|user| user.signatures.iter())
+                .chain(cert.details.direct_signatures.iter());
+            return Some(signer_of(
+                sigs,
+                i64::from(cert.primary_key.created_at().as_secs()),
+            ));
+        }
+        cert.public_subkeys.iter().find_map(|subkey| {
+            message.verify(&subkey.key).ok().map(|_| {
+                signer_of(
+                    subkey.signatures.iter(),
+                    i64::from(subkey.key.created_at().as_secs()),
+                )
+            })
+        })
+    }
+
+    /// Whether the primary key is expired at `now`.
+    fn expired(&self, now: i64) -> bool {
+        let sigs = self
+            .cert
+            .details
+            .users
+            .iter()
+            .flat_map(|user| user.signatures.iter())
+            .chain(self.cert.details.direct_signatures.iter());
+        signer_of(
+            sigs,
+            i64::from(self.cert.primary_key.created_at().as_secs()),
+        )
+        .expired(now)
+    }
+}
+
+/// What the newest self-signature among `sigs` says about the key: whether it may sign and when it ends.
+fn signer_of<'a>(sigs: impl Iterator<Item = &'a Signature>, created: i64) -> Signer {
+    let usable: Vec<&Signature> = sigs
+        .filter(|sig| {
+            matches!(
+                sig.typ(),
+                Some(
+                    SignatureType::CertGeneric
+                        | SignatureType::CertPersona
+                        | SignatureType::CertCasual
+                        | SignatureType::CertPositive
+                        | SignatureType::SubkeyBinding
+                        | SignatureType::Key
+                )
+            )
+        })
+        .collect();
+    let newest = usable
+        .iter()
+        .max_by_key(|sig| sig.created().map(|time| time.as_secs()));
+    let may_sign = usable.iter().any(|sig| sig.key_flags().sign());
+    let expires = newest
+        .and_then(|sig| sig.key_expiration_time())
+        .map(|after| after.as_secs())
+        .filter(|after| *after > 0)
+        .map(|after| created + i64::from(after));
+    Signer {
+        may_sign,
+        created,
+        expires,
+    }
 }
 
 /// Check a verified message against the room it came in and the time limits: the signature must be made at or after `not_before`
 /// and not later than `now + skew`.
 pub fn check_fresh(
-    _signed: &Signed,
-    _room: &str,
-    _not_before: i64,
-    _now: i64,
-    _skew: i64,
+    signed: &Signed,
+    room: &str,
+    not_before: i64,
+    now: i64,
+    skew: i64,
 ) -> Result<(), Refusal> {
-    Err(Refusal::Malformed)
+    if signed.to != room {
+        Err(Refusal::WrongRoom)
+    } else if signed.created < not_before {
+        Err(Refusal::TooOld)
+    } else if signed.created > now.saturating_add(skew) {
+        Err(Refusal::TooNew)
+    } else {
+        Ok(())
+    }
 }
 
 /// The keys of the configuration, one per JID.
@@ -98,30 +293,134 @@ pub struct Keys {
 
 impl Keys {
     /// Load one key file per JID. Any bad file is an error: nothing is skipped.
-    pub fn load(_files: &HashMap<String, std::path::PathBuf>) -> Result<Self, (String, KeyError)> {
-        Ok(Self::default())
+    pub fn load(files: &HashMap<String, PathBuf>) -> Result<Self, (String, KeyError)> {
+        let mut keys = HashMap::new();
+        for (jid, path) in files {
+            let text = read_owner_only(path).map_err(|error| (jid.clone(), error))?;
+            let key = SigningKey::parse(&text).map_err(|error| (jid.clone(), error))?;
+            keys.insert(jid.clone(), key);
+        }
+        Ok(Self { keys })
     }
 
     /// Whether a key is bound to this JID.
-    pub fn has(&self, _jid: &str) -> bool {
-        false
+    pub fn has(&self, jid: &str) -> bool {
+        self.keys.contains_key(jid)
     }
 
     /// Verify a text from `jid` with the key bound to it, and with no other.
-    pub fn verify(&self, _jid: &str, _text: &str, _now: i64) -> Result<Signed, Refusal> {
-        Err(Refusal::Malformed)
+    pub fn verify(&self, jid: &str, text: &str, now: i64) -> Result<Signed, Refusal> {
+        verify(text, self.keys.get(jid).ok_or(Refusal::NoKey)?, now)
     }
 }
 
+/// The text of a key file: a regular file of this user, not readable or writable by others, opened without following a link.
+fn read_owner_only(path: &PathBuf) -> Result<String, KeyError> {
+    let fail = |what: &str| KeyError::Unreadable(format!("{}: {what}", path.display()));
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|error| fail(&error.to_string()))?;
+    let meta = file.metadata().map_err(|error| fail(&error.to_string()))?;
+    // SAFETY: `geteuid` has no arguments and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    if !meta.is_file() {
+        return Err(fail("not a regular file"));
+    }
+    if meta.mode() & 0o077 != 0 {
+        return Err(fail("readable or writable by others"));
+    }
+    if meta.uid() != me {
+        return Err(fail("owned by another user"));
+    }
+    if meta.len() > MAX_KEY_FILE {
+        return Err(fail("too large"));
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .map_err(|error| fail(&error.to_string()))?;
+    Ok(text)
+}
+
 /// The line the agent puts before a verified message.
-pub fn marker(_jid: &str) -> String {
-    String::new()
+pub fn marker(jid: &str) -> String {
+    format!("{MARKER_START} {jid}]")
 }
 
 /// Make text that looks like the marker harmless, so only the agent can add one.
 pub fn neutralise(text: &str) -> String {
-    text.to_owned()
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(found) = lower[at..].find(MARKER_START) {
+        let start = at + found;
+        out.push_str(&text[at..start]);
+        out.push('(');
+        out.push_str(&text[start + 1..start + MARKER_START.len()]);
+        at = start + MARKER_START.len();
+    }
+    out.push_str(&text[at..]);
+    out
 }
 
-#[allow(dead_code)]
-fn _unused(_: &Path) {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BLOCK: &str = "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\nto: r\nhi\n-----BEGIN PGP SIGNATURE-----\n\nAAAA\n-----END PGP SIGNATURE-----";
+
+    #[test]
+    fn one_block_alone_is_accepted_with_surrounding_white_space() {
+        assert_eq!(
+            single_block(&format!("\n {BLOCK}\r\n")).as_deref(),
+            Ok(BLOCK)
+        );
+        assert_eq!(
+            single_block(&BLOCK.replace('\n', "\r\n")).as_deref(),
+            Ok(BLOCK)
+        );
+    }
+
+    #[test]
+    fn a_dash_escaped_line_in_the_body_is_not_a_second_block() {
+        let text = BLOCK.replace("hi\n", "- -----BEGIN PGP SIGNED MESSAGE-----\n");
+        assert!(single_block(&text).is_ok());
+    }
+
+    #[test]
+    fn anything_but_exactly_one_block_is_malformed() {
+        let second = format!("{BLOCK}\n{BLOCK}");
+        let before = format!("hello\n{BLOCK}");
+        let after = format!("{BLOCK}\nmore");
+        let no_end = BLOCK.replace("-----END PGP SIGNATURE-----", "");
+        let two_ends = format!("{BLOCK}\n-----END PGP SIGNATURE-----");
+        for text in [second, before, after, no_end, two_ends, String::new()] {
+            assert_eq!(single_block(&text), Err(Refusal::Malformed), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_envelope_is_a_to_line_and_a_body() {
+        assert_eq!(
+            envelope("to: r@x\r\nline one\r\nline two\r\n"),
+            Ok(("r@x".to_owned(), "line one\nline two".to_owned()))
+        );
+    }
+
+    #[test]
+    fn an_envelope_without_a_target_or_without_a_body_is_malformed() {
+        for text in [
+            "",
+            "to: r@x",
+            "to: r@x\n",
+            "to: r@x\n  \n",
+            "to:\nbody",
+            "to:   \nbody",
+            "hello\nbody",
+            "TO: r@x\nbody",
+        ] {
+            assert_eq!(envelope(text), Err(Refusal::Malformed), "{text:?}");
+        }
+    }
+}
