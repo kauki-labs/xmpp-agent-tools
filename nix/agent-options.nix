@@ -72,9 +72,9 @@ in
     approvers = stringList "Bare JIDs that may approve tool use." [ "alice@chat.example.org" ];
 
     approvalTimeoutSecs = mkOption {
-      type = types.nullOr types.ints.positive;
+      type = types.nullOr (types.ints.between 1 86400);
       default = null;
-      description = "Seconds an approval waits for an answer. The agent's default when null.";
+      description = "Seconds an approval waits for an answer, 1 to 86400. The agent's default when null.";
     };
 
     logPath = mkOption {
