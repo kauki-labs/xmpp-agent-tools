@@ -44,11 +44,26 @@
       flake.overlays.default =
         final: _prev:
         let
-          packages = inputs.self.packages.${final.stdenv.hostPlatform.system};
+          system = final.stdenv.hostPlatform.system;
+          # The attribute names must not depend on `final`: a lookup of `pkgs.xmpp-agent` would loop. On a platform outside `systems`
+          # the packages themselves fail, with a message that names it.
+          package =
+            name:
+            inputs.self.packages.${system}.${name}
+              or (throw "xmpp-agent-tools has no package ${name} for ${system}");
         in
-        {
-          inherit (packages) xmpp-agent xmpp-agent-provision xmpp-agent-rights;
-        };
+        builtins.listToAttrs (
+          map
+            (name: {
+              inherit name;
+              value = package name;
+            })
+            [
+              "xmpp-agent"
+              "xmpp-agent-provision"
+              "xmpp-agent-rights"
+            ]
+        );
 
       perSystem =
         {

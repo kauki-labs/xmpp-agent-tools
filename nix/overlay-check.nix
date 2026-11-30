@@ -57,8 +57,13 @@ let
   ) names;
   consumerChangeIsReal = consumerChanged.openssl.outPath != (consumer [ ]).openssl.outPath;
 
-  # A platform this flake has no packages for gets nothing from the overlay, instead of an error about a missing attribute.
-  overlayOnUnsupportedSystem = ours { stdenv.hostPlatform.system = "riscv64-linux"; } { } == { };
+  # A platform this flake has no packages for still gets the attributes (their names cannot depend on the platform), and each one fails.
+  overlayOnUnsupportedSystem =
+    let
+      unsupported = ours { stdenv.hostPlatform.system = "riscv64-linux"; } { };
+      builds = name: (builtins.tryEval unsupported.${name}.outPath).success;
+    in
+    lib.all (name: unsupported ? ${name} && !(builds name)) names;
 
   # A NixOS system on the consumer's pkgs, with `package` left at its default.
   evaluated =
@@ -128,7 +133,7 @@ in
     assert lib.assertMsg overlayIgnoresConsumerNixpkgs
       "the overlay packages must not depend on the consumer's nixpkgs";
     assert lib.assertMsg overlayOnUnsupportedSystem
-      "overlays.default must add nothing on a platform without packages";
+      "on a platform without packages every overlay package must be present and fail when used";
     pkgs.runCommand "xmpp-agent-overlay-packages" { } "touch $out";
 
   overlay-module-default =
