@@ -557,6 +557,30 @@ fn a_different_sender_time_or_text_is_not_a_repeat() {
 }
 
 #[test]
+fn one_sender_filling_the_memory_does_not_lock_another_sender_out() {
+    let mut replay = Replay::new(2);
+    for at in [T0, T0 + 1] {
+        assert_eq!(replay.admit("a@x", &signed(at, ROOM), T0 + 2, 300), Ok(()));
+    }
+    // a is at its own limit
+    assert_eq!(
+        replay.admit("a@x", &signed(T0 + 2, ROOM), T0 + 2, 300),
+        Err(Refusal::TooMany)
+    );
+    // b has a memory of its own, and a repeat of a is still a repeat, not a "too many"
+    assert_eq!(replay.admit("b@x", &signed(T0, ROOM), T0 + 2, 300), Ok(()));
+    assert_eq!(replay.admit("b@x", &signed(T0 + 1, ROOM), T0 + 2, 300), Ok(()));
+    assert_eq!(
+        replay.admit("b@x", &signed(T0 + 2, ROOM), T0 + 2, 300),
+        Err(Refusal::TooMany)
+    );
+    assert_eq!(
+        replay.admit("a@x", &signed(T0, ROOM), T0 + 2, 300),
+        Err(Refusal::Replayed)
+    );
+}
+
+#[test]
 fn an_entry_is_forgotten_after_its_window_and_the_memory_is_bounded() {
     let mut replay = Replay::new(2);
     assert_eq!(replay.admit("a@x", &signed(T0, ROOM), T0, 300), Ok(()));
