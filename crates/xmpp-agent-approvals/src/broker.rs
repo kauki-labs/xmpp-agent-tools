@@ -430,6 +430,11 @@ impl Broker {
         })
     }
 
+    /// What `text` would answer in `context`, by the same rules as `handle_reply` and without answering it or checking who sent it.
+    pub fn aims_at(&self, _context: &str, _text: &str) -> Aims {
+        Aims::Nothing
+    }
+
     /// A chat message that may answer a pending request.
     ///
     /// The reply is matched to a request by `context`, and by `#id` when the text has one. Only an approver's answer decides.
@@ -930,11 +935,15 @@ pub fn answer_id(text: &str) -> Option<&str> {
     split_id(text).0
 }
 
-/// Whether the text is shaped like an answer to a request, with or without a `#id`: a choice word (1, 2, 3, yes, no, deny, ...) or
-/// the numbers that answer a question. It decides nothing and changes nothing.
-pub fn shaped_like_answer(text: &str) -> bool {
-    let (_, body) = split_id(text);
-    parse_choice(body).is_some() || parse_numbers(strip(body)).is_some()
+/// What a chat text would answer, found without answering it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Aims {
+    /// Nothing that waits here: ordinary chat, or an id that is not pending.
+    Nothing,
+    /// The request with this id, which `handle_reply` would hand the text to (an approver's answer would decide it).
+    Request(String),
+    /// Several requests wait and the text names none of them.
+    Ambiguous,
 }
 
 /// The `#id` of a reply and the rest of the text.

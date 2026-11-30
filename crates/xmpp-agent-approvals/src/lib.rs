@@ -16,5 +16,5 @@ mod text;
 
 pub use broker::{
     Behavior, Broker, DEFAULT_MAX_PENDING, DEFAULT_TIMEOUT, DENY_MESSAGE, Decision, Reason, Reply,
-    ReplyKind, Request, RequestKind, SubmitError, Submitted, answer_id, shaped_like_answer,
+    ReplyKind, Request, RequestKind, SubmitError, Submitted, Aims, answer_id,
 };

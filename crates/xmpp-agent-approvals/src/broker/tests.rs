@@ -1727,7 +1727,7 @@ mod exactness {
     }
 }
 
-mod shape {
+mod aims {
     use super::*;
 
     #[test]
@@ -1740,32 +1740,89 @@ mod shape {
     }
 
     #[test]
-    fn text_without_a_leading_id_names_none() {
+    fn text_without_an_id_names_none() {
         for text in ["1", "", "# a1 1", "#", "#-1 1", "#a1,1"] {
             assert_eq!(answer_id(text), None, "{text:?}");
         }
     }
 
+    fn tool(broker: &mut Broker) -> String {
+        broker.submit(CTX, "Bash", &json!({"command": "x"}), "tu").unwrap().request.unwrap().request_id
+    }
+
+    fn asked(broker: &mut Broker) -> String {
+        broker.submit_question(CTX, &question(), "tq").unwrap().request.unwrap().request_id
+    }
+
     #[test]
-    fn choices_and_numbers_look_like_answers_with_or_without_an_id() {
-        for text in [
-            "1", "2", "3", "yes", "No", "deny", "ok", "#a1 1", "#a1 deny", "  y  ", "1 2", "10",
-        ] {
-            assert!(shaped_like_answer(text), "{text:?}");
+    fn one_waiting_tool_request_is_aimed_at_by_a_choice_with_or_without_its_id() {
+        let (mut broker, _) = make();
+        let id = tool(&mut broker);
+        for text in ["1", "2", "3", "yes", "No", "deny", "  y  ", "ok"] {
+            assert_eq!(broker.aims_at(CTX, text), Aims::Request(id.clone()), "{text:?}");
+            assert_eq!(broker.aims_at(CTX, &format!("#{id} {text}")), Aims::Request(id.clone()), "{text:?}");
         }
     }
 
     #[test]
-    fn ordinary_text_and_a_bare_id_do_not() {
-        for text in [
-            "",
-            "hello",
-            "#a1",
-            "approve everything",
-            "what is 1",
-            "helper: 1",
-        ] {
-            assert!(!shaped_like_answer(text), "{text:?}");
+    fn ordinary_text_is_aimed_at_nothing_when_a_tool_request_waits() {
+        let (mut broker, _) = make();
+        let id = tool(&mut broker);
+        for text in ["", "hello", "approve everything", "what is 1", "10", "1 2"] {
+            assert_eq!(broker.aims_at(CTX, text), Aims::Nothing, "{text:?}");
+        }
+        // a bare id is not a choice either
+        assert_eq!(broker.aims_at(CTX, &format!("#{id}")), Aims::Nothing);
+    }
+
+    #[test]
+    fn any_text_is_aimed_at_a_waiting_question_and_so_is_a_number_or_an_id_with_text() {
+        let (mut broker, _) = make();
+        let id = asked(&mut broker);
+        for text in ["use postgres", "1", "2", "yes", "Which color? Red", "10"] {
+            assert_eq!(broker.aims_at(CTX, text), Aims::Request(id.clone()), "{text:?}");
+        }
+        assert_eq!(broker.aims_at(CTX, &format!("#{id} use postgres")), Aims::Request(id.clone()));
+        for text in ["", "   "] {
+            assert_eq!(broker.aims_at(CTX, text), Aims::Nothing, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_waiting_or_another_context_is_aimed_at_nothing() {
+        let (mut broker, _) = make();
+        assert_eq!(broker.aims_at(CTX, "1"), Aims::Nothing);
+        let id = tool(&mut broker);
+        assert_eq!(broker.aims_at("elsewhere#t9", "1"), Aims::Nothing);
+        assert_eq!(broker.aims_at("elsewhere#t9", &format!("#{id} 1")), Aims::Nothing);
+    }
+
+    #[test]
+    fn with_several_waiting_the_id_picks_one_and_a_bare_answer_is_ambiguous() {
+        let (mut broker, _) = make();
+        let first = tool(&mut broker);
+        let second = asked(&mut broker);
+        assert_eq!(broker.aims_at(CTX, &format!("#{first} 1")), Aims::Request(first.clone()));
+        assert_eq!(broker.aims_at(CTX, &format!("#{second} use postgres")), Aims::Request(second));
+        assert_eq!(broker.aims_at(CTX, "1"), Aims::Ambiguous);
+        assert_eq!(broker.aims_at(CTX, "hello"), Aims::Nothing);
+        assert_eq!(broker.aims_at(CTX, "#zz9 1"), Aims::Nothing);
+    }
+
+    #[test]
+    fn asking_changes_nothing_and_agrees_with_handle_reply() {
+        let (mut broker, _) = make();
+        let id = tool(&mut broker);
+        for text in ["1", "hello", "#zz9 1", "yes"] {
+            let before = broker.pending(None).len();
+            let aimed = broker.aims_at(CTX, text);
+            assert_eq!(broker.pending(None).len(), before, "{text:?}");
+            let reply = broker.handle_reply(ME, CTX, text);
+            let decided = matches!(reply.kind, ReplyKind::Decided | ReplyKind::Next);
+            assert_eq!(aimed == Aims::Request(id.clone()), decided, "{text:?}: {:?}", reply.kind);
+            if decided {
+                break;
+            }
         }
     }
 }
