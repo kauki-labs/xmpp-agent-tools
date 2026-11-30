@@ -31,7 +31,13 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    assertions = shared.assertions cfg;
+    assertions = shared.assertions cfg ++ [
+      {
+        # nix-darwin runs activation as root and applies a per-user launchd agent to this user.
+        assertion = config.system.primaryUser != null;
+        message = "xmpp-agent: set system.primaryUser to the user that runs the agent (nix-darwin applies a per-user launchd agent to it). A nix-darwin configuration also needs system.stateVersion.";
+      }
+    ];
 
     launchd.user.agents.xmpp-agent = {
       serviceConfig = {

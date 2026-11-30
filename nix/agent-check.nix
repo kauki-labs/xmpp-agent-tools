@@ -58,7 +58,12 @@ let
     );
   render = extra: (evaluated extra).config.services.xmpp-agent.settings;
   toml = extra: (pkgs.formats.toml { }).generate "agent.toml" (render extra);
-  failed = extra: builtins.filter (a: !a.assertion) (evaluated extra).config.assertions;
+  # Only this module's assertions: a bare NixOS system also fails its own (no boot loader, no root file system).
+  failed =
+    extra:
+    builtins.filter (a: !a.assertion && lib.hasPrefix "xmpp-agent:" a.message) (
+      evaluated extra
+    ).config.assertions;
   messages = extra: builtins.toJSON (map (a: a.message) (failed extra));
   # An option value outside the agent's bounds must fail at evaluation, not later in `--check-config`.
   refused = extra: !(builtins.tryEval (builtins.deepSeq (render extra) true)).success;
