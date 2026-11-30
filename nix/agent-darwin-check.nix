@@ -8,8 +8,9 @@
 }:
 let
   lib = pkgs.lib;
-  evaluated =
-    extra:
+  # `host` is the part of the nix-darwin configuration outside the module: `evaluated` sets the primary user, as a real host must.
+  evaluatedOn =
+    host: extra:
     lib.evalModules {
       modules = [
         (
@@ -19,6 +20,10 @@ let
               assertions = lib.mkOption {
                 type = lib.types.listOf lib.types.attrs;
                 default = [ ];
+              };
+              system.primaryUser = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
               };
               launchd.user.agents = lib.mkOption {
                 type = lib.types.attrsOf (
@@ -49,8 +54,10 @@ let
           }
           // extra;
         }
+        host
       ];
     };
+  evaluated = evaluatedOn { system.primaryUser = "user"; };
   render = extra: (evaluated extra).config.services.xmpp-agent.settings;
   toml = extra: (pkgs.formats.toml { }).generate "agent.toml" (render extra);
   agentConfig = extra: (evaluated extra).config.launchd.user.agents.xmpp-agent.serviceConfig;
@@ -58,6 +65,10 @@ let
   describe = extra: builtins.unsafeDiscardStringContext (builtins.toJSON (agentConfig extra));
   failed = extra: builtins.filter (a: !a.assertion) (evaluated extra).config.assertions;
   messages = extra: builtins.toJSON (map (a: a.message) (failed extra));
+  # Without a primary user nix-darwin refuses a per-user launchd agent; the module says so in its own words.
+  messagesWithoutPrimaryUser = builtins.toJSON (
+    map (a: a.message) (builtins.filter (a: !a.assertion) (evaluatedOn { } { }).config.assertions)
+  );
 in
 {
   agent-darwin-module =
@@ -91,6 +102,18 @@ in
         jq -e 'length >= 1 and (.[0] | test("password"))' refused.json
         echo '${messages { }}' > ok.json
         jq -e 'length == 0' ok.json
+        touch $out
+      '';
+
+  # nix-darwin applies a per-user launchd agent to `system.primaryUser`: the module asserts it, with a message that names the option and
+  # the stateVersion every nix-darwin configuration needs.
+  agent-darwin-primary-user =
+    pkgs.runCommand "xmpp-agent-darwin-primary-user" { nativeBuildInputs = [ pkgs.jq ]; }
+      ''
+        echo '${messagesWithoutPrimaryUser}' > unset.json
+        jq -e 'length == 1 and (.[0] | test("system.primaryUser") and test("system.stateVersion"))' unset.json
+        echo '${messages { }}' > set.json
+        jq -e 'length == 0' set.json
         touch $out
       '';
 }
