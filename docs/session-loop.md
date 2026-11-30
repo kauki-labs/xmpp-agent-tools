@@ -114,8 +114,8 @@ from an allowed JID or an approver works as before unless a requirement below is
 | `keys` (table `jid = "/path"`) | `XAT_SIGNING_KEYS` (`jid=path` pairs, commas or spaces) | The armored public key of each human, in an owner-only file. Only a JID in `allowed` or `approvers`; absolute paths; one key per JID. The files are read at the start: a bad file, a revoked key or a file open to others stops it. |
 | `window_secs` | `XAT_SIGNING_WINDOW_SECS` | A signed prompt may not be older than this. Default 300, 1 to 3600. |
 | `skew_secs` | `XAT_SIGNING_SKEW_SECS` | A signature may be this far ahead of the agent's clock. Default 30, 1 to 300. |
-| `require_signed_approvals` | `XAT_REQUIRE_SIGNED_APPROVALS` | `true` or `false` (default). An approver's answer without a valid signature is ignored and logged. Needs a key for an approver; an approver with no key can then not answer. |
-| `require_signed_prompts` | `XAT_REQUIRE_SIGNED_PROMPTS` | `true` or `false` (default). Text for the model without a valid signature is ignored and logged; `/stop`, `/new`, `/status` and `/help` still work. Needs a key for a JID in `allowed`. Agent accounts (`bot-*`, `sbx-*`) cannot sign, so they can no longer prompt this agent. A signed harness command (for example `/model`) gets no marker line. |
+| `require_signed_approvals` | `XAT_REQUIRE_SIGNED_APPROVALS` | `true` or `false` (default). An approver's answer without a valid signature is ignored and logged. Every approver needs a key: the start fails (exit 2) and names each approver without one. |
+| `require_signed_prompts` | `XAT_REQUIRE_SIGNED_PROMPTS` | `true` or `false` (default). Text for the model without a valid signature is ignored and logged; `/stop`, `/new`, `/status` and `/help` still work. Every human in `allowed` needs a key: the start fails (exit 2) and names each one without a key. Agent accounts (`bot-*`, `sbx-*`) cannot sign, need no key, and can no longer prompt this agent. A signed harness command (for example `/model`) gets no marker line. |
 
 What the loop does with a message that holds a signed block:
 
