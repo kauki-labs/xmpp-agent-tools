@@ -88,8 +88,8 @@ struct Signing {
     started: i64,
 }
 
-/// How many signatures are remembered for the replay check.
-const REPLAY_MEMORY: usize = 4096;
+/// How many signatures are remembered per sender for the replay check.
+const REPLAY_PER_SENDER: usize = 4096;
 
 /// The loop and its state.
 pub struct Session<C, L> {
@@ -203,7 +203,7 @@ impl<C: Chat, L: Log> Session<C, L> {
         self.signing = Some(Signing {
             keys,
             wall,
-            replay: Replay::new(REPLAY_MEMORY),
+            replay: Replay::new(REPLAY_PER_SENDER),
             issued: HashMap::new(),
             started,
         });
