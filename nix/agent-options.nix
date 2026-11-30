@@ -17,8 +17,8 @@ in
 
     package = mkOption {
       type = types.package;
-      default = self.packages.${pkgs.stdenv.hostPlatform.system}.xmpp-agent;
-      defaultText = lib.literalExpression "xmpp-agent-tools.packages.\${system}.xmpp-agent";
+      default = pkgs.xmpp-agent or self.packages.${pkgs.stdenv.hostPlatform.system}.xmpp-agent;
+      defaultText = lib.literalExpression "pkgs.xmpp-agent or xmpp-agent-tools.packages.\${system}.xmpp-agent";
       description = "The xmpp-agent package.";
     };
 

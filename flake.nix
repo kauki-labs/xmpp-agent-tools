@@ -33,6 +33,16 @@
       # The nix-darwin module of the agent: a launchd user agent. It runs nothing by itself: a host enables it.
       flake.darwinModules.xmpp-agent = import ./nix/agent-darwin-module.nix { inherit (inputs) self; };
 
+      # Adds the three packages to a consumer's pkgs, built for its own platform. The consumer's nixpkgs is not changed or followed.
+      flake.overlays.default =
+        final: _prev:
+        let
+          packages = inputs.self.packages.${final.stdenv.hostPlatform.system};
+        in
+        {
+          inherit (packages) xmpp-agent xmpp-agent-provision xmpp-agent-rights;
+        };
+
       perSystem =
         {
           config,

@@ -24,10 +24,14 @@ let
   marker = name: (consumer [ ]).writeShellScriptBin name "";
   same = a: b: a.outPath == b.outPath;
 
-  ours = assert lib.assertMsg (overlay != null) "overlays.default is not exported"; overlay;
+  ours =
+    assert lib.assertMsg (overlay != null) "overlays.default is not exported";
+    overlay;
   withOverlay = consumer [ ours ];
   overlayGivesPackages = lib.all (name: same withOverlay.${name} flakePackages.${name}) names;
-  overlayNamesMainProgram = lib.all (name: (withOverlay.${name}.meta.mainProgram or null) == name) names;
+  overlayNamesMainProgram = lib.all (
+    name: (withOverlay.${name}.meta.mainProgram or null) == name
+  ) names;
   overlayAddsNothingElse = !(withOverlay ? xmpp-agent-tools);
 
   # A NixOS system on the consumer's pkgs, with `package` left at its default.
@@ -62,7 +66,8 @@ let
     };
   # Without an overlay the module falls back to this flake's package; with one it takes the consumer's `pkgs.xmpp-agent`.
   withoutOverlay = (evaluated [ ] { }).config.services;
-  withMarker = (evaluated [ (final: prev: { xmpp-agent = marker "xmpp-agent"; }) ] { }).config.services;
+  withMarker =
+    (evaluated [ (final: prev: { xmpp-agent = marker "xmpp-agent"; }) ] { }).config.services;
   withOurs = (evaluated [ ours ] { }).config.services;
   defaults = [
     {
@@ -88,7 +93,8 @@ let
 in
 {
   overlay-packages =
-    assert lib.assertMsg overlayGivesPackages "overlays.default must give pkgs.{${lib.concatStringsSep "," names}} equal to this flake's packages";
+    assert lib.assertMsg overlayGivesPackages
+      "overlays.default must give pkgs.{${lib.concatStringsSep "," names}} equal to this flake's packages";
     assert lib.assertMsg overlayNamesMainProgram "every overlay package must set meta.mainProgram";
     assert lib.assertMsg overlayAddsNothingElse "overlays.default adds only the three packages";
     pkgs.runCommand "xmpp-agent-overlay-packages" { } "touch $out";
