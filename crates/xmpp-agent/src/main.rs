@@ -76,6 +76,7 @@ fn read_env() -> Env {
         require_signed_approvals: var("XAT_REQUIRE_SIGNED_APPROVALS"),
         require_signed_prompts: var("XAT_REQUIRE_SIGNED_PROMPTS"),
         metrics_listen: var("XAT_METRICS_LISTEN"),
+        xmpp_proxy: var("XAT_XMPP_PROXY"),
     }
 }
 
