@@ -398,7 +398,13 @@ impl Replay {
         if self.seen.contains_key(&key) {
             return Err(Refusal::Replayed);
         }
-        if self.seen.keys().filter(|(sender, ..)| sender == jid).count() >= self.max {
+        if self
+            .seen
+            .keys()
+            .filter(|(sender, ..)| sender == jid)
+            .count()
+            >= self.max
+        {
             return Err(Refusal::TooMany);
         }
         self.seen.insert(key, signed.created.saturating_add(window));

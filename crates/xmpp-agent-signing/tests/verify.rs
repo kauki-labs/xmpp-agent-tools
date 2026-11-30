@@ -569,7 +569,10 @@ fn one_sender_filling_the_memory_does_not_lock_another_sender_out() {
     );
     // b has a memory of its own, and a repeat of a is still a repeat, not a "too many"
     assert_eq!(replay.admit("b@x", &signed(T0, ROOM), T0 + 2, 300), Ok(()));
-    assert_eq!(replay.admit("b@x", &signed(T0 + 1, ROOM), T0 + 2, 300), Ok(()));
+    assert_eq!(
+        replay.admit("b@x", &signed(T0 + 1, ROOM), T0 + 2, 300),
+        Ok(())
+    );
     assert_eq!(
         replay.admit("b@x", &signed(T0 + 2, ROOM), T0 + 2, 300),
         Err(Refusal::TooMany)
