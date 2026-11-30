@@ -8,20 +8,24 @@
 }:
 let
   lib = pkgs.lib;
-  system = "x86_64-linux";
+  # The host's platform for the overlay itself; the NixOS evaluations below need the Linux platform of the same architecture.
+  hostSystem = pkgs.stdenv.hostPlatform.system;
+  linuxSystem = lib.replaceStrings [ "darwin" ] [ "linux" ] hostSystem;
   names = [
     "xmpp-agent"
     "xmpp-agent-provision"
     "xmpp-agent-rights"
   ];
-  flakePackages = inputs.self.packages.${system};
+  flakePackages = inputs.self.packages.${hostSystem};
+  linuxPackages = inputs.self.packages.${linuxSystem};
   # The consumer's own pkgs: it does not follow this flake's nixpkgs, and it may add overlays of its own after ours.
-  consumer =
-    overlays:
+  consumerOn =
+    system: overlays:
     import inputs.nixpkgs {
       inherit system overlays;
     };
-  marker = name: (consumer [ ]).writeShellScriptBin name "";
+  consumer = consumerOn hostSystem;
+  marker = name: (consumerOn linuxSystem [ ]).writeShellScriptBin name "";
   same = a: b: a.outPath == b.outPath;
 
   ours =
@@ -32,13 +36,35 @@ let
   overlayNamesMainProgram = lib.all (
     name: (withOverlay.${name}.meta.mainProgram or null) == name
   ) names;
-  overlayAddsNothingElse = !(withOverlay ? xmpp-agent-tools);
+  # The whole attribute list, not one name: any other attribute the overlay adds to a consumer's pkgs fails the check.
+  overlayAddsNothingElse =
+    lib.sort lib.lessThan (builtins.attrNames (ours (consumer [ ]) (consumer [ ])))
+    == lib.sort lib.lessThan names;
+
+  # A consumer that changes a dependency before our overlay still gets this flake's package: nothing is rebuilt on its nixpkgs.
+  # The check can tell the two apart only if the consumer's change reaches its own pkgs, which the last line proves.
+  changeOpenssl = _final: prev: {
+    openssl = prev.openssl.overrideAttrs (old: {
+      pname = "${old.pname}-consumer";
+    });
+  };
+  consumerChanged = consumer [
+    changeOpenssl
+    ours
+  ];
+  overlayIgnoresConsumerNixpkgs = lib.all (
+    name: same consumerChanged.${name} flakePackages.${name}
+  ) names;
+  consumerChangeIsReal = consumerChanged.openssl.outPath != (consumer [ ]).openssl.outPath;
+
+  # A platform this flake has no packages for gets nothing from the overlay, instead of an error about a missing attribute.
+  overlayOnUnsupportedSystem = ours { stdenv.hostPlatform.system = "riscv64-linux"; } { } == { };
 
   # A NixOS system on the consumer's pkgs, with `package` left at its default.
   evaluated =
     overlays: extra:
     inputs.nixpkgs.lib.nixosSystem {
-      inherit system;
+      system = linuxSystem;
       modules = [
         nixosModule
         rightsModule
@@ -72,11 +98,11 @@ let
   defaults = [
     {
       name = "no overlay: the agent module uses the flake package";
-      ok = same withoutOverlay.xmpp-agent.package flakePackages.xmpp-agent;
+      ok = same withoutOverlay.xmpp-agent.package linuxPackages.xmpp-agent;
     }
     {
       name = "no overlay: the rights module uses the flake package";
-      ok = same withoutOverlay.xmpp-agent-rights.package flakePackages.xmpp-agent-rights;
+      ok = same withoutOverlay.xmpp-agent-rights.package linuxPackages.xmpp-agent-rights;
     }
     {
       name = "an overlay package wins over the flake package";
@@ -85,8 +111,8 @@ let
     {
       name = "this flake's overlay gives the same package as no overlay";
       ok =
-        same withOurs.xmpp-agent.package flakePackages.xmpp-agent
-        && same withOurs.xmpp-agent-rights.package flakePackages.xmpp-agent-rights;
+        same withOurs.xmpp-agent.package linuxPackages.xmpp-agent
+        && same withOurs.xmpp-agent-rights.package linuxPackages.xmpp-agent-rights;
     }
   ];
   failed = map (c: c.name) (lib.filter (c: !c.ok) defaults);
@@ -97,6 +123,12 @@ in
       "overlays.default must give pkgs.{${lib.concatStringsSep "," names}} equal to this flake's packages";
     assert lib.assertMsg overlayNamesMainProgram "every overlay package must set meta.mainProgram";
     assert lib.assertMsg overlayAddsNothingElse "overlays.default adds only the three packages";
+    assert lib.assertMsg consumerChangeIsReal
+      "the consumer's openssl change must reach its pkgs, or the next check proves nothing";
+    assert lib.assertMsg overlayIgnoresConsumerNixpkgs
+      "the overlay packages must not depend on the consumer's nixpkgs";
+    assert lib.assertMsg overlayOnUnsupportedSystem
+      "overlays.default must add nothing on a platform without packages";
     pkgs.runCommand "xmpp-agent-overlay-packages" { } "touch $out";
 
   overlay-module-default =
