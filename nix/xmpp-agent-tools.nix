@@ -60,6 +60,18 @@ let
         ${script}
         touch $out
       '';
+  # Their tests run in `checks.test`, so these builds skip them.
+  binaryPackage =
+    name:
+    craneLib.buildPackage (
+      withDeps
+      // {
+        pname = name;
+        cargoExtraArgs = "--locked -p ${name} --bin ${name}";
+        doCheck = false;
+        meta.mainProgram = name;
+      }
+    );
 in
 {
   inherit rustToolchain craneLib;
@@ -106,6 +118,10 @@ in
       meta.mainProgram = "xmpp-agent-rights";
     }
   );
+
+  # The agent and the provisioner.
+  agentPackage = binaryPackage "xmpp-agent";
+  provisionPackage = binaryPackage "xmpp-agent-provision";
 
   devShellPackages = [
     pkgs.cargo-mutants
