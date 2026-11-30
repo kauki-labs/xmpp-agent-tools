@@ -656,8 +656,12 @@ impl ConnectProxy {
                             .await;
                         return;
                     }
-                    if let Ok(mut up) = tokio::net::TcpStream::connect(("127.0.0.1", upstream)).await {
-                        let _ = down.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await;
+                    if let Ok(mut up) =
+                        tokio::net::TcpStream::connect(("127.0.0.1", upstream)).await
+                    {
+                        let _ = down
+                            .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                            .await;
                         let _ = tokio::io::copy_bidirectional(&mut down, &mut up).await;
                     }
                 });
@@ -685,8 +689,11 @@ async fn a_connection_through_a_connect_proxy_reaches_the_server() {
         .await
         .unwrap_or_else(|e| panic!("connect through the proxy: {e}"));
     let (_bob, mut bob_events) = connect(server.c2s, "bob").await;
-    alice.send_chat("bob@localhost", "through the tunnel").await.unwrap();
-    expect(&mut bob_events, "the message arrives", 10, |ev| match ev {
+    alice
+        .send_chat("bob@localhost", "through the tunnel")
+        .await
+        .unwrap();
+    expect(&mut bob_events, 10, "the message arrives", |ev| match ev {
         Event::Chat { body, .. } if body == "through the tunnel" => Some(()),
         _ => None,
     })
@@ -697,7 +704,10 @@ async fn a_connection_through_a_connect_proxy_reaches_the_server() {
         heads[0],
         "CONNECT xmpp.invalid:5223 HTTP/1.1\r\nHost: xmpp.invalid:5223\r\n\r\n"
     );
-    assert!(!heads[0].contains("pw-alice"), "the password never goes to the proxy in the clear");
+    assert!(
+        !heads[0].contains("pw-alice"),
+        "the password never goes to the proxy in the clear"
+    );
     pass("a connection through an HTTP CONNECT proxy logs in and exchanges messages");
 }
 
@@ -728,6 +738,10 @@ async fn a_proxy_that_refuses_the_connect_ends_the_login_at_once() {
         "took {:?}",
         started.elapsed()
     );
-    assert_eq!(proxy.heads.lock().unwrap().len(), 1, "a refusal is not retried");
+    assert_eq!(
+        proxy.heads.lock().unwrap().len(),
+        1,
+        "a refusal is not retried"
+    );
     pass("a proxy that answers 403 fails the connect quickly, once");
 }

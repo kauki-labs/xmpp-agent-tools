@@ -59,7 +59,10 @@ async fn answer(mut proxy: tokio::io::DuplexStream, reply: &'static [u8]) -> Str
 #[tokio::test]
 async fn tunnel_should_send_one_connect_request_for_the_target() {
     let (mut client, proxy) = duplex(4096);
-    let proxy = tokio::spawn(answer(proxy, b"HTTP/1.1 200 Connection established\r\n\r\n"));
+    let proxy = tokio::spawn(answer(
+        proxy,
+        b"HTTP/1.1 200 Connection established\r\n\r\n",
+    ));
     tunnel(&mut client, "chat.example.org", 5223)
         .await
         .expect("a 200 opens the tunnel");
@@ -112,7 +115,10 @@ async fn tunnel_should_leave_the_bytes_after_the_answer_for_the_caller() {
 #[case(b"HTTP/1.1 502 Bad Gateway\r\n\r\n".as_slice(), 502)]
 #[case(b"HTTP/1.1 301 Moved\r\nLocation: http://x\r\n\r\n".as_slice(), 301)]
 #[tokio::test]
-async fn tunnel_should_refuse_a_status_other_than_200(#[case] reply: &'static [u8], #[case] status: u16) {
+async fn tunnel_should_refuse_a_status_other_than_200(
+    #[case] reply: &'static [u8],
+    #[case] status: u16,
+) {
     let (mut client, proxy) = duplex(4096);
     tokio::spawn(answer(proxy, reply));
     let err = tunnel(&mut client, "chat.example.org", 5223)
@@ -163,7 +169,11 @@ async fn tunnel_should_refuse_an_answer_head_that_never_ends() {
         proxy.write_all(b"HTTP/1.1 200 OK\r\n").await.unwrap();
         // a header that never ends: the reader must stop on its own bound
         for _ in 0..4096 {
-            if proxy.write_all(b"X-Padding: aaaaaaaaaaaaaaaa\r\n").await.is_err() {
+            if proxy
+                .write_all(b"X-Padding: aaaaaaaaaaaaaaaa\r\n")
+                .await
+                .is_err()
+            {
                 return;
             }
         }

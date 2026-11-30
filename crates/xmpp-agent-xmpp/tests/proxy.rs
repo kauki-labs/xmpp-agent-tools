@@ -18,13 +18,23 @@ async fn refused(cfg: Config, proxy: &str) -> Error {
         .await
         .err()
         .expect("must be refused");
-    assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "took {:?}",
+        started.elapsed()
+    );
     err
 }
 
 #[tokio::test]
 async fn connect_via_should_refuse_a_bad_proxy() {
-    for bad in ["", "127.0.0.1", "https://127.0.0.1:3128", "user:pw-alice@127.0.0.1:3128", "127.0.0.1:0"] {
+    for bad in [
+        "",
+        "127.0.0.1",
+        "https://127.0.0.1:3128",
+        "user:pw-alice@127.0.0.1:3128",
+        "127.0.0.1:0",
+    ] {
         let err = refused(cfg(Some(("chat.example.org".into(), 5223))), bad).await;
         assert!(matches!(err, Error::InvalidArgument(_)), "{bad:?}: {err:?}");
         assert!(!err.to_string().contains("pw-alice"), "{err}");
