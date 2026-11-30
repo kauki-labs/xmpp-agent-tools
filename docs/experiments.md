@@ -178,7 +178,18 @@ Consequences:
   OpenPGP cannot read it, which does not fit "others see it as signed by the human". The agent could verify it only by holding a secret key to
   decrypt, which the design does not want. A real Gajim signature was therefore not captured or verified.
 - rPGP is the candidate for the verify side: permissive licence, no C library, and the vectors passed. Its audit status was not
-  checked here.
+  checked here. The vectors are kept in `crates/xmpp-agent/tests/vectors/signing/`.
+- **The pass rule of the spike is not met.** The rule was "verify a real Gajim or Monal signature"; no such capture exists, so the
+  result is **undecided**, not a yes for step 2. Option (a) below is a different design that passes on `gpg` vectors only.
+- **Replay gap in option (a).** A `gpg --clearsign` or detached signature covers the text only: no room, recipient or time. A signed
+  `approve 1` can be replayed to another room or later. The agent would need one of: the signed text carries the room JID and a
+  time or nonce that the agent checks (room equals the room of arrival, time inside a window, nonce not seen before); or the agent
+  verifies only approvals that contain a per-request id the agent itself issued, which makes each approval single-use.
+- **Key-to-JID binding is open.** Proposed, not tested: the public key comes from an owner-only file named in config, mapped to one
+  JID; a key or a fingerprint seen in the chat is never trusted. Open: key expiry and revocation, several keys for one JID, and who
+  edits the map.
+- The client statements (Gajim `openpgp.py` and the `pgp` plugin, `nbxmpp` `create_signcrypt_node`, Monal) come from reading that
+  source in full for the functions named, not from running the clients.
 
-**Not tested:** a signature made by a running Gajim or Monal; XEP-0373 signcrypt parsing; keys with expiry or revocation; subkey
+**Not tested:** a signature made by a running Gajim or Monal (no capture, so the spike rule is open); XEP-0373 signcrypt parsing; keys with expiry or revocation; subkey
 signing; the nettle build of Sequoia; rPGP audit reports.
