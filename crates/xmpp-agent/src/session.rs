@@ -14,7 +14,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval, timeout, timeout_at};
 use xmpp_agent_acp::{AcpSession, AgentEvent, Error as AcpError, PermOption, SpawnConfig};
 use xmpp_agent_approvals::{
     Behavior, Broker, DEFAULT_MAX_PENDING, DENY_MESSAGE, Decision, Reason as ApprovalReason,
-    ReplyKind, answer_id, shaped_like_answer,
+    ReplyKind, answer_id,
 };
 use xmpp_agent_client::router::{Local, Routed, route};
 use xmpp_agent_common::redact::redact;
@@ -124,6 +124,11 @@ struct RoomState {
     nick: String,
     limiter: RateLimiter,
     cap: TurnCap,
+}
+
+/// Placeholder until the loop asks the broker what a text would answer.
+fn shaped_like_answer(_text: &str) -> bool {
+    false
 }
 
 /// What `Session::inbound` makes of a message.

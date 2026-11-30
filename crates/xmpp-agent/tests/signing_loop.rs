@@ -62,11 +62,21 @@ fn phone(jid: &str) -> String {
     format!("{jid}/phone")
 }
 
-/// A room loop whose wall clock is the returned cell.
+/// The time the loops start at: before every vector was made, so that "signed before the agent started" is not what these tests check.
+const STARTED: i64 = T0 - 100;
+
+/// A room loop whose wall clock is the returned cell, set to `now` once the loop is up.
 async fn room_rig(settings: Settings, now: i64) -> (Rig, Arc<AtomicI64>) {
-    let clock = Arc::new(AtomicI64::new(now));
+    let (rig, clock) = rig_at(settings, Some(ROOM), STARTED).await;
+    clock.store(now, Ordering::SeqCst);
+    (rig, clock)
+}
+
+/// A loop (of a room, or one-to-one) that starts with its wall clock at `started`.
+async fn rig_at(settings: Settings, room: Option<&str>, started: i64) -> (Rig, Arc<AtomicI64>) {
+    let clock = Arc::new(AtomicI64::new(started));
     let wall = Arc::clone(&clock);
-    let rig = Rig::start_configured(settings, Some(ROOM), move |session| {
+    let rig = Rig::start_configured(settings, room, move |session| {
         session.with_signing(keys(), Arc::new(move || wall.load(Ordering::SeqCst)))
     })
     .await;
@@ -319,13 +329,19 @@ async fn when_prompts_must_be_signed_an_unsigned_one_is_ignored_and_logged_but_c
 
 // approvals
 
-#[tokio::test]
-async fn a_signed_approval_with_the_request_id_decides_it() {
-    let (rig, clock) = room_rig(room_settings(), T0 - 10).await;
-    alice_says(&rig, "helper: ask").await;
+/// Alice asks the agent for something that needs an approval, at the loop's time `at`; the request is `#a1`.
+async fn ask_at(rig: &Rig, clock: &AtomicI64, at: i64) {
+    clock.store(at, Ordering::SeqCst);
+    alice_says(rig, "helper: ask").await;
     rig.chat.wait_for(ROOM, "Approval #a1").await;
+}
+
+#[tokio::test]
+async fn a_signed_approval_that_names_the_agent_and_the_request_decides_it() {
+    let (rig, clock) = room_rig(room_settings(), T0 - 10).await;
+    ask_at(&rig, &clock, T0 - 10).await;
     clock.store(T0 + 5, Ordering::SeqCst);
-    bob_says(&rig, &vector("loop.bob.room-approve.asc")).await;
+    bob_says(&rig, &vector("loop.bob.room-approve-named.asc")).await;
     rig.chat.wait_for(ROOM, "allowed:allow").await;
     assert_eq!(decided(&rig), 1);
     assert!(refusals(&rig).is_empty());
@@ -333,14 +349,46 @@ async fn a_signed_approval_with_the_request_id_decides_it() {
 }
 
 #[tokio::test]
-async fn a_signature_made_before_the_request_was_issued_is_refused_and_the_request_stays_open() {
-    // a captured "#a1 1" from an earlier run: the ids restart at a1, but this request was issued after the capture was made
-    let (rig, _) = room_rig(room_settings(), T0 + 100).await;
-    alice_says(&rig, "helper: ask").await;
-    rig.chat.wait_for(ROOM, "Approval #a1").await;
-    bob_says(&rig, &vector("loop.bob.room-approve.asc")).await;
+async fn a_signed_answer_with_no_id_decides_the_one_request_that_waits() {
+    let (rig, clock) = room_rig(room_settings(), T0 - 10).await;
+    ask_at(&rig, &clock, T0 - 10).await;
+    clock.store(T0 + 5, Ordering::SeqCst);
+    bob_says(&rig, &vector("loop.bob.room-bare-named.asc")).await;
+    rig.chat.wait_for(ROOM, "allowed:allow").await;
+    assert_eq!(decided(&rig), 1);
+    rig.finish().await.expect("clean end");
+}
+
+#[tokio::test]
+async fn the_issue_time_is_the_limit_of_a_signed_answer_to_the_second() {
+    // made at T0: a request issued at T0 is answered, one issued a second later is not
+    let (rig, clock) = room_rig(room_settings(), T0).await;
+    ask_at(&rig, &clock, T0).await;
+    bob_says(&rig, &vector("loop.bob.room-approve-named.asc")).await;
+    rig.chat.wait_for(ROOM, "allowed:allow").await;
+    rig.finish().await.expect("clean end");
+
+    let (rig, clock) = room_rig(room_settings(), T0).await;
+    ask_at(&rig, &clock, T0 + 1).await;
+    bob_says(&rig, &vector("loop.bob.room-approve-named.asc")).await;
     rig.chat.assert_quiet().await;
     assert_eq!(refusals(&rig), [(BOB.to_owned(), "too-old".to_owned())]);
+    assert_eq!(decided(&rig), 0);
+    rig.finish().await.expect("clean end");
+}
+
+#[tokio::test]
+async fn a_signature_made_before_the_request_was_issued_is_refused_and_the_request_stays_open() {
+    // a captured answer from an earlier run: the ids restart at a1, but this request was issued after the capture was made
+    let (rig, clock) = room_rig(room_settings(), T0 + 100).await;
+    ask_at(&rig, &clock, T0 + 100).await;
+    bob_says(&rig, &vector("loop.bob.room-approve-named.asc")).await;
+    bob_says(&rig, &vector("loop.bob.room-approve-named-early.asc")).await;
+    rig.chat.assert_quiet().await;
+    assert_eq!(
+        refusals(&rig),
+        [(BOB.to_owned(), "too-old".to_owned()), (BOB.to_owned(), "too-old".to_owned())]
+    );
     assert_eq!(decided(&rig), 0);
     // it is still pending: an unsigned answer decides it as before
     bob_says(&rig, "#a1 1").await;
@@ -349,62 +397,107 @@ async fn a_signature_made_before_the_request_was_issued_is_refused_and_the_reque
 }
 
 #[tokio::test]
-async fn a_signed_bare_answer_without_the_request_id_is_refused_while_a_request_waits() {
-    let (rig, _) = room_rig(room_settings(), T0 + 5).await;
-    alice_says(&rig, "helper: ask").await;
-    rig.chat.wait_for(ROOM, "Approval #a1").await;
+async fn a_signed_answer_that_does_not_name_this_agent_is_refused() {
+    let (rig, clock) = room_rig(room_settings(), T0 - 10).await;
+    ask_at(&rig, &clock, T0 - 10).await;
+    clock.store(T0 + 5, Ordering::SeqCst);
+    // no name at all, and the name of another agent
+    bob_says(&rig, &vector("loop.bob.room-approve.asc")).await;
+    bob_says(&rig, &vector("loop.bob.room-approve-other.asc")).await;
     bob_says(&rig, &vector("loop.bob.room-bare.asc")).await;
     rig.chat.assert_quiet().await;
     assert_eq!(
         refusals(&rig),
-        [(BOB.to_owned(), "approval-without-id".to_owned())]
+        [
+            (BOB.to_owned(), "not-named".to_owned()),
+            (BOB.to_owned(), "not-named".to_owned()),
+            (BOB.to_owned(), "not-named".to_owned())
+        ]
     );
     assert_eq!(decided(&rig), 0);
     rig.finish().await.expect("clean end");
 }
 
 #[tokio::test]
-async fn when_approvals_must_be_signed_an_unsigned_answer_is_ignored_and_logged() {
+async fn one_signed_answer_decides_only_the_agent_it_names_when_two_agents_wait_in_one_room() {
+    // two agents in the room, each with its own "#a1" pending; Bob's signature names "other"
+    let (helper, helper_clock) = room_rig(room_settings(), T0 - 10).await;
+    let mut other_settings = room_settings();
+    other_settings.room_nick = "other".to_owned();
+    let (other, other_clock) = room_rig(other_settings, T0 - 10).await;
+    ask_at(&helper, &helper_clock, T0 - 10).await;
+    alice_says(&other, "other: ask").await;
+    other.chat.wait_for(ROOM, "Approval #a1").await;
+    helper_clock.store(T0 + 5, Ordering::SeqCst);
+    other_clock.store(T0 + 5, Ordering::SeqCst);
+    for rig in [&helper, &other] {
+        bob_says(rig, &vector("loop.bob.room-approve-other.asc")).await;
+    }
+    other.chat.wait_for(ROOM, "allowed:allow").await;
+    helper.chat.assert_quiet().await;
+    assert_eq!(decided(&other), 1);
+    assert_eq!(decided(&helper), 0);
+    assert_eq!(refusals(&helper), [(BOB.to_owned(), "not-named".to_owned())]);
+    helper.finish().await.expect("clean end");
+    other.finish().await.expect("clean end");
+}
+
+#[tokio::test]
+async fn when_approvals_must_be_signed_every_unsigned_form_of_an_answer_is_ignored_and_logged() {
     let mut s = room_settings();
     s.signing.require_approvals = true;
     let (rig, clock) = room_rig(s, T0 - 10).await;
-    alice_says(&rig, "helper: ask").await;
-    rig.chat.wait_for(ROOM, "Approval #a1").await;
-    bob_says(&rig, "1").await;
-    bob_says(&rig, "#a1 1").await;
+    ask_at(&rig, &clock, T0 - 10).await;
+    for text in ["1", "#a1 1", "yes", "3", "#a1 deny"] {
+        bob_says(&rig, text).await;
+    }
     rig.chat.assert_quiet().await;
-    assert_eq!(
-        unsigned_refusals(&rig),
-        [
-            (BOB.to_owned(), "approval".to_owned()),
-            (BOB.to_owned(), "approval".to_owned())
-        ]
-    );
+    assert_eq!(unsigned_refusals(&rig).len(), 5, "{:?}", unsigned_refusals(&rig));
+    assert!(unsigned_refusals(&rig).iter().all(|(from, what)| from == BOB && what == "approval"));
     assert_eq!(decided(&rig), 0);
+    // chatter that answers nothing is not an approval and is not logged as one
+    bob_says(&rig, "hello").await;
+    rig.chat.assert_quiet().await;
+    assert_eq!(unsigned_refusals(&rig).len(), 5);
     clock.store(T0 + 5, Ordering::SeqCst);
-    bob_says(&rig, &vector("loop.bob.room-approve.asc")).await;
+    bob_says(&rig, &vector("loop.bob.room-approve-named.asc")).await;
     rig.chat.wait_for(ROOM, "allowed:allow").await;
     rig.finish().await.expect("clean end");
 }
 
 #[tokio::test]
 async fn a_signed_approval_replayed_after_it_was_used_decides_nothing_more() {
-    let (rig, _) = room_rig(room_settings(), T0 - 10).await;
-    alice_says(&rig, "helper: ask").await;
-    rig.chat.wait_for(ROOM, "Approval #a1").await;
-    bob_says(&rig, &vector("loop.bob.room-approve.asc")).await;
+    let (rig, clock) = room_rig(room_settings(), T0 - 10).await;
+    ask_at(&rig, &clock, T0 - 10).await;
+    clock.store(T0 + 5, Ordering::SeqCst);
+    bob_says(&rig, &vector("loop.bob.room-approve-named.asc")).await;
     rig.chat.wait_for(ROOM, "allowed:allow").await;
-    bob_says(&rig, &vector("loop.bob.room-approve.asc")).await;
+    bob_says(&rig, &vector("loop.bob.room-approve-named.asc")).await;
     rig.chat.assert_quiet().await;
     assert_eq!(decided(&rig), 1);
-    assert_eq!(
-        rig.chat
-            .bodies(ROOM)
-            .iter()
-            .filter(|b| b.contains("allowed:allow"))
-            .count(),
-        1
-    );
+    assert_eq!(rig.chat.bodies(ROOM).iter().filter(|b| b.contains("allowed:allow")).count(), 1);
+    rig.finish().await.expect("clean end");
+}
+
+// a restart
+
+#[tokio::test]
+async fn a_signature_made_before_the_agent_started_is_refused_so_a_restart_cannot_replay_a_prompt() {
+    // the loop starts at T0 + 100; the signed prompt was made at T0
+    let (rig, clock) = rig_at(room_settings(), Some(ROOM), T0 + 100).await;
+    clock.store(T0 + 110, Ordering::SeqCst);
+    alice_says(&rig, &vector("loop.alice.room-prompt.asc")).await;
+    rig.chat.assert_quiet().await;
+    assert_eq!(refusals(&rig), [(ALICE.to_owned(), "before-start".to_owned())]);
+    rig.finish().await.expect("clean end");
+}
+
+#[tokio::test]
+async fn a_signature_made_at_the_second_the_agent_started_is_accepted() {
+    let (rig, clock) = rig_at(room_settings(), Some(ROOM), T0).await;
+    clock.store(T0 + 10, Ordering::SeqCst);
+    alice_says(&rig, &vector("loop.alice.room-prompt.asc")).await;
+    rig.chat.wait_for(ROOM, "hello").await;
     rig.finish().await.expect("clean end");
 }
 
@@ -412,12 +505,8 @@ async fn a_signed_approval_replayed_after_it_was_used_decides_nothing_more() {
 
 #[tokio::test]
 async fn in_a_one_to_one_chat_the_signed_to_line_is_the_agents_own_jid() {
-    let clock = Arc::new(AtomicI64::new(T0 + 60));
-    let wall = Arc::clone(&clock);
-    let rig = Rig::start_configured(settings(), None, move |session| {
-        session.with_signing(keys(), Arc::new(move || wall.load(Ordering::SeqCst)))
-    })
-    .await;
+    let (rig, clock) = rig_at(settings(), None, STARTED).await;
+    clock.store(T0 + 60, Ordering::SeqCst);
     rig.say(&phone(ALICE), &vector("loop.alice.dm-prompt.asc"))
         .await;
     rig.chat.wait_for(ALICE, "hello").await;
