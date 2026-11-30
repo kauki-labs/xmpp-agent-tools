@@ -234,15 +234,16 @@ struct Agent {
 }
 
 impl Agent {
-    fn start(server: &Server) -> Self {
+    /// `extra` is appended to the config file, so it may hold tables; `log` names the operational log inside the server directory.
+    fn start(server: &Server, extra: &str, log: &str) -> Self {
         let dir = &server.dir;
         fs::write(
             dir.join("agent.toml"),
             format!(
-                "jid = \"{AGENT_JID}\"\nserver_host = \"localhost\"\nserver_port = {}\nagent_command = \"{FAKE_AGENT}\"\ncwd = \"{}\"\nallowed = [\"alice@localhost\"]\napproval_timeout_secs = 60\nlog_path = \"{}\"\n",
+                "jid = \"{AGENT_JID}\"\nserver_host = \"localhost\"\nserver_port = {}\nagent_command = \"{FAKE_AGENT}\"\ncwd = \"{}\"\nallowed = [\"alice@localhost\"]\napproval_timeout_secs = 60\nlog_path = \"{}\"\n{extra}",
                 server.c2s,
                 dir.display(),
-                dir.join("ops.jsonl").display(),
+                dir.join(log).display(),
             ),
         )
         .expect("write");
@@ -284,6 +285,98 @@ impl Drop for Agent {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// A throwaway OpenPGP identity for the human, made by GnuPG when the test runs: the signatures carry the real clock, so the
+/// agent's freshness and "made before I started" rules are exercised as they are in use, with no frozen vector.
+struct Human {
+    home: PathBuf,
+}
+
+impl Human {
+    /// The home is under `/tmp` and short: the socket of `gpg-agent` has a path length limit.
+    fn new() -> Self {
+        let home = PathBuf::from(format!("/tmp/xat-gpg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).expect("gpg home");
+        fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .expect("chmod");
+        let human = Self { home };
+        human.gpg(
+            &[
+                "--quick-gen-key",
+                "Alice <alice@example.test>",
+                "ed25519",
+                "sign",
+                "1d",
+            ],
+            None,
+        );
+        human
+    }
+
+    fn gpg(&self, args: &[&str], input: Option<&str>) -> String {
+        use std::io::Write;
+        let mut child = Command::new("gpg")
+            .args([
+                "--batch",
+                "--yes",
+                "--quiet",
+                "--pinentry-mode",
+                "loopback",
+                "--passphrase",
+                "",
+            ])
+            .args(args)
+            .env("GNUPGHOME", &self.home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("gpg is on PATH (the dev shell provides it)");
+        if let Some(text) = input {
+            child
+                .stdin
+                .take()
+                .expect("stdin")
+                .write_all(text.as_bytes())
+                .expect("write");
+        }
+        let out = child.wait_with_output().expect("gpg");
+        assert!(
+            out.status.success(),
+            "gpg {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).expect("utf8")
+    }
+
+    fn public_key(&self) -> String {
+        self.gpg(&["--armor", "--export", "alice@example.test"], None)
+    }
+
+    /// A clear-signed message to `to`, created now.
+    fn sign(&self, to: &str, body: &str) -> String {
+        self.gpg(
+            &[
+                "--armor",
+                "--clearsign",
+                "--local-user",
+                "alice@example.test",
+            ],
+            Some(&format!("to: {to}\n{body}\n")),
+        )
+    }
+}
+
+impl Drop for Human {
+    fn drop(&mut self) {
+        let _ = Command::new("gpgconf")
+            .args(["--kill", "gpg-agent"])
+            .env("GNUPGHOME", &self.home)
+            .output();
+        let _ = fs::remove_dir_all(&self.home);
     }
 }
 
@@ -405,7 +498,7 @@ async fn xmpp_agent_against_a_real_prosody() {
     server.start(true);
     // The throwaway CA is the only trust root this process needs; no system store is touched.
     unsafe { std::env::set_var("SSL_CERT_FILE", server.dir.join("ca.pem")) };
-    let mut agent = Agent::start(&server);
+    let mut agent = Agent::start(&server, "", "ops.jsonl");
     let (alice, mut alice_rx) = connect(server.c2s, "alice").await;
     let (bob, mut bob_rx) = connect(server.c2s, "bob").await;
     wait_until_ready(&alice, &mut alice_rx, "start").await;
@@ -522,4 +615,86 @@ async fn xmpp_agent_against_a_real_prosody() {
         "{ops}"
     );
     pass("SIGTERM stops the binary with exit 0 and the operational log is complete");
+
+    // Signed messages. A new binary, with Alice's public key and signed approvals required; the signatures are made now.
+    let human = Human::new();
+    let key = server.dir.join("alice.pub.asc");
+    fs::write(&key, human.public_key()).expect("write key");
+    fs::set_permissions(&key, std::os::unix::fs::PermissionsExt::from_mode(0o600)).expect("chmod");
+    let mut agent = Agent::start(
+        &server,
+        &format!(
+            "\n[signing]\nkeys = {{ \"alice@localhost\" = \"{}\" }}\nrequire_signed_approvals = true\n",
+            key.display()
+        ),
+        "signing.jsonl",
+    );
+    wait_until_ready(&alice, &mut alice_rx, "signing start").await;
+
+    // Signing is optional: an unsigned prompt still works.
+    alice.send_chat(AGENT_JID, "hello").await.expect("send");
+    messages_until(&mut alice_rx, 20, "unsigned prompt", |b| b == "hello").await;
+    pass("an unsigned prompt still works when only approvals need a signature");
+
+    // A signed prompt reaches the agent with the marker of the bound JID.
+    let signed = human.sign(AGENT_JID, "hello");
+    alice.send_chat(AGENT_JID, &signed).await.expect("send");
+    messages_until(&mut alice_rx, 20, "signed prompt", |b| {
+        b == "echo:[signed by alice@localhost]\nhello"
+    })
+    .await;
+    pass("a signed prompt reaches the agent with the marker of the bound JID");
+
+    // The same signed text again is a replay, and a changed body breaks the signature: neither reaches the agent.
+    alice.send_chat(AGENT_JID, &signed).await.expect("send");
+    alice
+        .send_chat(AGENT_JID, &signed.replacen("hello", "hellp", 1))
+        .await
+        .expect("send");
+    let seen = agent_messages_within(&mut alice_rx, 4).await;
+    assert!(
+        seen.is_empty(),
+        "a replay or a forgery reached the agent: {seen:?}"
+    );
+    pass("a replayed and a tampered signed message are refused");
+
+    // An approval needs a signature: an unsigned 1 is ignored, the signed one lets the agent go on.
+    alice.send_chat(AGENT_JID, "ask").await.expect("send");
+    messages_until(&mut alice_rx, 20, "approval prompt", |b| {
+        b.contains("Approval #")
+    })
+    .await;
+    alice.send_chat(AGENT_JID, "1").await.expect("send");
+    let seen = agent_messages_within(&mut alice_rx, 3).await;
+    assert!(
+        !seen.iter().any(|b| b == "allowed:allow"),
+        "an unsigned approval was taken: {seen:?}"
+    );
+    alice
+        .send_chat(AGENT_JID, &human.sign(AGENT_JID, "1"))
+        .await
+        .expect("send");
+    messages_until(&mut alice_rx, 20, "signed approval", |b| {
+        b == "allowed:allow"
+    })
+    .await;
+    pass("an unsigned approval is ignored and a signed one is taken");
+
+    let status = agent.terminate();
+    assert!(status.success(), "exit status {status}");
+    let ops = fs::read_to_string(server.dir.join("signing.jsonl")).expect("signing log");
+    for needle in [
+        r#""event":"signature_refused""#,
+        r#""reason":"replayed""#,
+        r#""reason":"bad-signature""#,
+        r#""event":"unsigned_refused""#,
+        r#""what":"approval""#,
+    ] {
+        assert!(ops.contains(needle), "{needle} is not in the log:\n{ops}");
+    }
+    assert!(
+        !ops.contains("PGP") && !ops.contains("hellp"),
+        "the log holds message text:\n{ops}"
+    );
+    pass("the log names every refusal and holds no signed text");
 }
