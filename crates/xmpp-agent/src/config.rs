@@ -426,6 +426,108 @@ fn is_nick(nick: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+/// A switch from the environment (`true` or `false`, nothing else) or the file. Anything else refuses to start, so a typo never
+/// means "off".
+fn flag(
+    field: &'static str,
+    env: &Option<String>,
+    file: Option<bool>,
+) -> Result<bool, ConfigError> {
+    match env.as_deref().filter(|text| !text.is_empty()) {
+        Some("true") => Ok(true),
+        Some("false") => Ok(false),
+        Some(_) => Err(invalid(field, "must be true or false")),
+        None => Ok(file.unwrap_or(false)),
+    }
+}
+
+/// The `[signing]` settings. A key is bound to one JID that may talk or approve; a requirement needs a key it can be met with, so
+/// a setting that nobody could satisfy stops the start.
+fn signing(
+    env: &Env,
+    file: Option<&SigningFile>,
+    allowed: &[String],
+    approvers: &[String],
+) -> Result<SigningSettings, ConfigError> {
+    let bad_keys = |why: &str| invalid("signing.keys", why);
+    let pairs: Vec<(String, String)> = match set_text(&env.signing_keys) {
+        Some(list) => split_list(list)
+            .iter()
+            .map(|item| match item.split_once('=') {
+                Some((jid, path)) if !jid.is_empty() && !path.is_empty() => {
+                    Ok((jid.to_owned(), path.to_owned()))
+                }
+                _ => Err(bad_keys("each entry must be <jid>=<path>")),
+            })
+            .collect::<Result<_, _>>()?,
+        None => file
+            .and_then(|f| f.keys.as_ref())
+            .map(|keys| keys.iter().map(|(j, p)| (j.clone(), p.clone())).collect())
+            .unwrap_or_default(),
+    };
+    let mut keys = BTreeMap::new();
+    for (jid, path) in pairs {
+        let jid = bare_jid("signing.keys", &jid)?;
+        if !allowed.contains(&jid) && !approvers.contains(&jid) {
+            return Err(bad_keys("a key is only for a JID in allowed or approvers"));
+        }
+        if !Path::new(&path).is_absolute() {
+            return Err(bad_keys("a key path must be absolute"));
+        }
+        if keys.insert(jid, PathBuf::from(path)).is_some() {
+            return Err(bad_keys("two keys for one JID"));
+        }
+    }
+    let window_secs = limit(
+        "signing.window_secs",
+        &env.signing_window_secs,
+        file.and_then(|f| f.window_secs),
+        DEFAULT_SIGNING_WINDOW_SECS,
+        MAX_SIGNING_WINDOW_SECS,
+    )?;
+    let skew_secs = limit(
+        "signing.skew_secs",
+        &env.signing_skew_secs,
+        file.and_then(|f| f.skew_secs),
+        DEFAULT_SIGNING_SKEW_SECS,
+        MAX_SIGNING_SKEW_SECS,
+    )?;
+    let require_approvals = flag(
+        "signing.require_signed_approvals",
+        &env.require_signed_approvals,
+        file.and_then(|f| f.require_signed_approvals),
+    )?;
+    let require_prompts = flag(
+        "signing.require_signed_prompts",
+        &env.require_signed_prompts,
+        file.and_then(|f| f.require_signed_prompts),
+    )?;
+    if require_approvals && !approvers.iter().any(|jid| keys.contains_key(jid)) {
+        return Err(invalid(
+            "signing.require_signed_approvals",
+            "needs a key for at least one approver",
+        ));
+    }
+    if require_prompts && !allowed.iter().any(|jid| keys.contains_key(jid)) {
+        return Err(invalid(
+            "signing.require_signed_prompts",
+            "needs a key for at least one JID in allowed",
+        ));
+    }
+    Ok(SigningSettings {
+        keys,
+        window_secs,
+        skew_secs,
+        require_approvals,
+        require_prompts,
+    })
+}
+
+/// A set, non-empty environment value.
+fn set_text(value: &Option<String>) -> Option<&str> {
+    value.as_deref().filter(|text| !text.is_empty())
+}
+
 /// A limit from the environment or the file: a whole number from 1 to `max`. Anything else refuses to start, so a bad value never
 /// means "no limit".
 fn limit(
@@ -701,6 +803,8 @@ impl Settings {
             None => None,
         };
 
+        let signing = signing(env, raw.signing.as_ref(), &allowed, &approvers)?;
+
         Ok(Self {
             jid,
             password: Secret::new(password),
@@ -738,7 +842,7 @@ impl Settings {
             room_rate_limit,
             agent_turn_cap,
             metrics_listen,
-            signing: SigningSettings::default(),
+            signing,
         })
     }
 

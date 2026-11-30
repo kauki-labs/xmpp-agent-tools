@@ -55,8 +55,14 @@ fn the_file_sets_keys_window_skew_and_both_requirements() {
     assert_eq!(s.signing.window_secs, 120);
     assert_eq!(s.signing.skew_secs, 10);
     assert!(s.signing.require_approvals && s.signing.require_prompts);
-    assert_eq!(s.signing.keys.get(ALICE), Some(&PathBuf::from("/etc/xat/alice.asc")));
-    assert_eq!(s.signing.keys.get(BOB), Some(&PathBuf::from("/etc/xat/bob.asc")));
+    assert_eq!(
+        s.signing.keys.get(ALICE),
+        Some(&PathBuf::from("/etc/xat/alice.asc"))
+    );
+    assert_eq!(
+        s.signing.keys.get(BOB),
+        Some(&PathBuf::from("/etc/xat/bob.asc"))
+    );
     assert_eq!(s.signing.keys.len(), 2);
 }
 
@@ -81,8 +87,14 @@ fn the_environment_wins_over_the_file_for_every_signing_setting() {
     assert!(s.signing.require_prompts);
     // the environment list replaces the file's whole table
     assert_eq!(s.signing.keys.len(), 2);
-    assert_eq!(s.signing.keys.get(ALICE), Some(&PathBuf::from("/run/alice.asc")));
-    assert_eq!(s.signing.keys.get(BOB), Some(&PathBuf::from("/run/bob.asc")));
+    assert_eq!(
+        s.signing.keys.get(ALICE),
+        Some(&PathBuf::from("/run/alice.asc"))
+    );
+    assert_eq!(
+        s.signing.keys.get(BOB),
+        Some(&PathBuf::from("/run/bob.asc"))
+    );
 }
 
 #[test]
@@ -97,14 +109,20 @@ fn a_key_jid_is_lowercased_like_the_other_jids() {
 #[case::negative("window_secs = -1\n")]
 #[case::over_the_limit("window_secs = 3601\n")]
 fn a_bad_window_stops_the_start(#[case] line: &str) {
-    invalid(load(&with_signing(line), &Env::default()), "signing.window_secs");
+    invalid(
+        load(&with_signing(line), &Env::default()),
+        "signing.window_secs",
+    );
 }
 
 #[rstest]
 #[case::zero("skew_secs = 0\n")]
 #[case::over_the_limit("skew_secs = 301\n")]
 fn a_bad_skew_stops_the_start(#[case] line: &str) {
-    invalid(load(&with_signing(line), &Env::default()), "signing.skew_secs");
+    invalid(
+        load(&with_signing(line), &Env::default()),
+        "signing.skew_secs",
+    );
 }
 
 #[test]
@@ -181,7 +199,10 @@ fn a_key_path_must_be_absolute(#[case] path: &str) {
 
 #[test]
 fn two_entries_for_one_jid_after_lowercasing_stop_the_start() {
-    let file = with_signing(&keys(&[(ALICE, "/a.asc"), ("ALICE@chat.example.org", "/b.asc")]));
+    let file = with_signing(&keys(&[
+        (ALICE, "/a.asc"),
+        ("ALICE@chat.example.org", "/b.asc"),
+    ]));
     invalid(load(&file, &Env::default()), "signing.keys");
     let env = Env {
         signing_keys: Some(format!("{ALICE}=/a.asc {ALICE}=/b.asc")),
@@ -205,23 +226,57 @@ fn a_malformed_key_list_in_the_environment_stops_the_start(#[case] list: &str) {
 #[test]
 fn requiring_signed_prompts_needs_a_key_for_someone_who_may_talk() {
     // Bob only approves: his key does not help a prompt
-    let file = with_signing(&format!("require_signed_prompts = true\n{}", keys(&[(BOB, "/b.asc")])));
-    invalid(load(&file, &Env::default()), "signing.require_signed_prompts");
+    let file = with_signing(&format!(
+        "require_signed_prompts = true\n{}",
+        keys(&[(BOB, "/b.asc")])
+    ));
+    invalid(
+        load(&file, &Env::default()),
+        "signing.require_signed_prompts",
+    );
     let file = with_signing("require_signed_prompts = true\n");
-    invalid(load(&file, &Env::default()), "signing.require_signed_prompts");
-    let file = with_signing(&format!("require_signed_prompts = true\n{}", keys(&[(ALICE, "/a.asc")])));
-    assert!(load(&file, &Env::default()).unwrap().signing.require_prompts);
+    invalid(
+        load(&file, &Env::default()),
+        "signing.require_signed_prompts",
+    );
+    let file = with_signing(&format!(
+        "require_signed_prompts = true\n{}",
+        keys(&[(ALICE, "/a.asc")])
+    ));
+    assert!(
+        load(&file, &Env::default())
+            .unwrap()
+            .signing
+            .require_prompts
+    );
 }
 
 #[test]
 fn requiring_signed_approvals_needs_a_key_for_an_approver() {
     // Alice only talks: her key does not help an approval
-    let file = with_signing(&format!("require_signed_approvals = true\n{}", keys(&[(ALICE, "/a.asc")])));
-    invalid(load(&file, &Env::default()), "signing.require_signed_approvals");
+    let file = with_signing(&format!(
+        "require_signed_approvals = true\n{}",
+        keys(&[(ALICE, "/a.asc")])
+    ));
+    invalid(
+        load(&file, &Env::default()),
+        "signing.require_signed_approvals",
+    );
     let file = with_signing("require_signed_approvals = true\n");
-    invalid(load(&file, &Env::default()), "signing.require_signed_approvals");
-    let file = with_signing(&format!("require_signed_approvals = true\n{}", keys(&[(BOB, "/b.asc")])));
-    assert!(load(&file, &Env::default()).unwrap().signing.require_approvals);
+    invalid(
+        load(&file, &Env::default()),
+        "signing.require_signed_approvals",
+    );
+    let file = with_signing(&format!(
+        "require_signed_approvals = true\n{}",
+        keys(&[(BOB, "/b.asc")])
+    ));
+    assert!(
+        load(&file, &Env::default())
+            .unwrap()
+            .signing
+            .require_approvals
+    );
 }
 
 #[test]
