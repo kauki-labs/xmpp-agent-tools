@@ -87,6 +87,7 @@ mod tests {
             room_nick: String::new(),
             room_rate_limit: 6,
             agent_turn_cap: 2,
+            metrics_listen: None,
             live_snapshot: None,
         }
     }

@@ -7,6 +7,8 @@ use tokio::sync::mpsc::Sender;
 use xmpp_agent_client::router::{Routed, route};
 use xmpp_agent_xmpp::Event;
 
+use crate::metrics::{Metrics, Scope};
+
 /// The text the agent should act on for a room message, or `None` when the message is not for it and must never reach the model.
 ///
 /// A message is for the agent when it names the agent's nickname (`nick: ...`, `nick, ...`, `nick ...` or `@nick` anywhere), or when
@@ -132,6 +134,43 @@ pub fn deliver(inbox: &Sender<Event>, event: Event) -> Delivery {
         Ok(()) => Delivery::Sent,
         Err(TrySendError::Full(_)) => Delivery::Full,
         Err(TrySendError::Closed(_)) => Delivery::Closed,
+    }
+}
+
+/// The inbox of one room's loop, with the counters of that room.
+#[derive(Debug)]
+pub struct Inbox {
+    pub room: String,
+    pub tx: Sender<Event>,
+    pub scope: Scope,
+}
+
+/// Hand `event` to the inboxes it belongs to, count what the process counts (a completed reconnect, once) and what became of each
+/// delivery (a full inbox), and say what happened to each inbox that was tried.
+pub fn route_to_inboxes(
+    event: Event,
+    rooms: &[String],
+    inboxes: &[Inbox],
+    metrics: &Metrics,
+) -> Vec<(String, Delivery)> {
+    metrics.event(&event);
+    let send = |inbox: &Inbox, event: Event| {
+        let delivery = deliver(&inbox.tx, event);
+        inbox.scope.delivery(delivery);
+        (inbox.room.clone(), delivery)
+    };
+    match route_event(&event, rooms) {
+        Route::Room(room) => inboxes
+            .iter()
+            .find(|inbox| inbox.room == room)
+            .map(|inbox| send(inbox, event))
+            .into_iter()
+            .collect(),
+        Route::All => inboxes
+            .iter()
+            .map(|inbox| send(inbox, event.clone()))
+            .collect(),
+        Route::Drop => Vec::new(),
     }
 }
 
