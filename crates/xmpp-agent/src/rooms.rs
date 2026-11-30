@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 
+use tokio::sync::mpsc::Sender;
 use xmpp_agent_client::router::{Routed, route};
 use xmpp_agent_xmpp::Event;
 
@@ -112,6 +113,28 @@ pub fn route_event<'a>(event: &Event, rooms: &'a [String]) -> Route<'a> {
     }
 }
 
+/// What became of an event handed to a room's inbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// The inbox took it.
+    Sent,
+    /// The inbox is full: the room's loop is behind. The event is dropped so that one slow room cannot hold up the others or the
+    /// shutdown signal.
+    Full,
+    /// The room's loop is gone.
+    Closed,
+}
+
+/// Hand `event` to a room's inbox without waiting.
+pub fn deliver(inbox: &Sender<Event>, event: Event) -> Delivery {
+    use tokio::sync::mpsc::error::TrySendError;
+    match inbox.try_send(event) {
+        Ok(()) => Delivery::Sent,
+        Err(TrySendError::Full(_)) => Delivery::Full,
+        Err(TrySendError::Closed(_)) => Delivery::Closed,
+    }
+}
+
 /// Whether the account named by this JID is another agent: `bot-<name>` or `sbx-<id>-<epoch>`, the names the provisioner makes.
 pub fn is_agent_jid(jid: &str) -> bool {
     let local = jid
@@ -178,6 +201,12 @@ impl TurnCap {
             cap,
             consecutive: 0,
         }
+    }
+
+    /// What [`TurnCap::admit`] would answer, without counting: a human message may always start a turn, an agent message may while fewer
+    /// than `cap` agent turns came in a row.
+    pub fn would_admit(&self, from_agent: bool) -> bool {
+        !from_agent || self.consecutive < self.cap
     }
 
     /// Whether a message may start a turn. A human message always may and resets the count; an agent message may while fewer than

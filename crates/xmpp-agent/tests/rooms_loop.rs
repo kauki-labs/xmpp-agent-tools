@@ -248,3 +248,25 @@ async fn a_dm_loop_should_still_ignore_room_messages() {
     rig.chat.assert_quiet().await;
     rig.finish().await.expect("clean end");
 }
+
+#[tokio::test]
+async fn a_bot_message_over_the_turn_cap_should_not_use_a_token_of_the_rate_limit() {
+    let mut s = room_settings();
+    s.room_rate_limit = 2;
+    s.agent_turn_cap = 1;
+    let rig = Rig::start_room(s, ROOM).await;
+    // the bot's first turn takes one of the two tokens; its second is over the cap and must take none
+    rig.groupchat(ROOM, "x", Some(&phone(BOT)), "helper: hello")
+        .await;
+    rig.chat.wait_for_count(ROOM, "hello", 1).await;
+    rig.groupchat(ROOM, "x", Some(&phone(BOT)), "helper: hello")
+        .await;
+    rig.groupchat(ROOM, "x", Some(&phone(BOT)), "helper: hello")
+        .await;
+    rig.chat.assert_quiet().await;
+    // so Alice still has the second token
+    rig.groupchat(ROOM, "alice", Some(&phone(ALICE)), "helper: hello")
+        .await;
+    rig.chat.wait_for_count(ROOM, "hello", 2).await;
+    rig.finish().await.expect("clean end");
+}

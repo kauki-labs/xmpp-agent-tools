@@ -361,8 +361,14 @@ impl<C: Chat, L: Log> Session<C, L> {
             return;
         };
         let now = self.clock.elapsed().as_secs_f64();
+        // The cap is asked first and counted last: a message the cap refuses must not use a token of the rate limit, and a message the
+        // limit refuses must not count as an agent turn.
         let admitted = self.room.as_mut().is_some_and(|state| {
-            state.limiter.allow(now) && (!from_agent || state.cap.admit(true))
+            let admitted = state.cap.would_admit(from_agent) && state.limiter.allow(now);
+            if admitted {
+                state.cap.admit(from_agent);
+            }
+            admitted
         });
         if !admitted {
             self.log.record(&LogEvent::Error {

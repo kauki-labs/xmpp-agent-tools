@@ -326,3 +326,62 @@ fn a_direct_message_a_presence_a_reaction_and_a_chat_state_should_go_nowhere_in_
         assert_eq!(route_event(&event, &rooms), Route::Drop, "{event:?}");
     }
 }
+
+#[test]
+fn would_admit_should_answer_like_admit_without_counting() {
+    let mut cap = TurnCap::new(2);
+    for _ in 0..5 {
+        assert!(cap.would_admit(true), "asking does not count");
+    }
+    assert!(cap.admit(true));
+    assert!(cap.would_admit(true));
+    assert!(cap.admit(true));
+    assert!(!cap.would_admit(true), "the cap is reached");
+    assert!(!cap.would_admit(true));
+    assert!(cap.would_admit(false), "a human may always speak");
+    assert!(!cap.admit(true), "the refused ask did not change the count");
+    assert!(cap.admit(false));
+    assert!(cap.would_admit(true));
+}
+
+fn presence() -> Event {
+    Event::Presence {
+        from: "plans@rooms.example.org/alice".to_owned(),
+        available: true,
+        real_jid: None,
+    }
+}
+
+#[tokio::test]
+async fn deliver_should_send_to_an_inbox_with_room_and_say_full_without_waiting_when_it_has_none() {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+    assert_eq!(deliver(&tx, presence()), Delivery::Sent);
+    assert_eq!(deliver(&tx, presence()), Delivery::Sent);
+    // a full inbox must give an answer at once, not wait for the loop behind it
+    let started = std::time::Instant::now();
+    assert_eq!(deliver(&tx, presence()), Delivery::Full);
+    assert!(started.elapsed() < std::time::Duration::from_millis(500));
+    assert_eq!(rx.recv().await, Some(presence()));
+    assert_eq!(
+        deliver(&tx, presence()),
+        Delivery::Sent,
+        "a free slot takes the next event"
+    );
+}
+
+#[tokio::test]
+async fn deliver_should_say_closed_when_the_loop_is_gone() {
+    let (tx, rx) = tokio::sync::mpsc::channel(2);
+    drop(rx);
+    assert_eq!(deliver(&tx, presence()), Delivery::Closed);
+}
+
+#[tokio::test]
+async fn a_full_inbox_should_not_keep_a_free_one_from_its_event() {
+    let (full, _held) = tokio::sync::mpsc::channel(1);
+    let (free, mut rx) = tokio::sync::mpsc::channel(4);
+    assert_eq!(deliver(&full, presence()), Delivery::Sent);
+    assert_eq!(deliver(&full, presence()), Delivery::Full);
+    assert_eq!(deliver(&free, presence()), Delivery::Sent);
+    assert_eq!(rx.recv().await, Some(presence()));
+}
