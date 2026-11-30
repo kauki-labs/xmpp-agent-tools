@@ -339,7 +339,7 @@ async fn bot_says(rig: &Rig) {
 }
 
 #[tokio::test]
-async fn an_unsigned_message_dropped_under_require_signed_prompts_does_not_reset_the_agent_turn_cap() {
+async fn an_unsigned_prompt_under_require_signed_prompts_does_not_reset_the_turn_cap() {
     let mut s = room_settings();
     s.signing.require_prompts = true;
     s.agent_turn_cap = 1;

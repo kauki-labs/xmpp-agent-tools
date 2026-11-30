@@ -424,7 +424,9 @@ impl<C: Chat, L: Log> Session<C, L> {
             return;
         }
         let from_agent = is_agent_jid(&sender);
-        if may_talk && !from_agent {
+        // An unsigned message that `require_signed_prompts` refuses is not accepted, so it does not give the bots their turns back.
+        let accepted = signed.is_some() || !self.settings.signing.require_prompts;
+        if may_talk && !from_agent && accepted {
             // a human spoke: the count of agent turns starts again, whether or not the message was for the agent
             if let Some(state) = self.room.as_mut() {
                 state.cap.admit(false);
