@@ -267,6 +267,48 @@ impl Rig {
         }
     }
 
+    /// The loop of one room (or a one-to-one loop when `room` is `None`), changed by `configure` before it starts.
+    pub async fn start_configured(
+        settings: Settings,
+        room: Option<&str>,
+        configure: impl FnOnce(Session<FakeChat, MemoryLog>) -> Session<FakeChat, MemoryLog>,
+    ) -> Self {
+        let chat = FakeChat::default();
+        let log = MemoryLog::default();
+        let (metrics, scope) = match room {
+            Some(room) => {
+                let metrics = Metrics::new(&[room.to_owned()]);
+                let scope = metrics.scope(Some(room));
+                (metrics, scope)
+            }
+            None => {
+                let metrics = Metrics::new(&[]);
+                let scope = metrics.scope(None);
+                (metrics, scope)
+            }
+        };
+        let session = match room {
+            Some(room) => Session::new_room(settings, chat.clone(), log.clone(), room),
+            None => Session::new(settings, chat.clone(), log.clone()),
+        }
+        .with_metrics(scope);
+        let mut session = configure(session);
+        session.start().await.expect("the agent starts");
+        let (tx, mut rx) = mpsc::channel(64);
+        let task = tokio::spawn(async move {
+            let outcome = session.run(&mut rx).await;
+            session.shutdown().await;
+            outcome
+        });
+        Self {
+            chat,
+            log,
+            metrics,
+            tx,
+            task,
+        }
+    }
+
     /// A message in `room` from the occupant `nick`, whose real JID is `real` when the room shows it.
     pub async fn groupchat(&self, room: &str, nick: &str, real: Option<&str>, body: &str) {
         self.event(Event::Groupchat {

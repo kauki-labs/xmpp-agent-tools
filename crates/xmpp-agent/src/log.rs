@@ -48,6 +48,20 @@ pub enum LogEvent {
         /// The sender's bare JID.
         from: String,
     },
+    /// A signed message was refused. It never carries the message.
+    SignatureRefused {
+        /// The sender's bare JID.
+        from: String,
+        /// A fixed name of the reason, for example `bad-signature`.
+        reason: String,
+    },
+    /// A message without a valid signature was ignored because the settings require one.
+    UnsignedRefused {
+        /// The sender's bare JID.
+        from: String,
+        /// `prompt` or `approval`.
+        what: String,
+    },
     /// Something failed.
     Error {
         /// What failed. Redacted and cut by the formatter.
@@ -85,6 +99,12 @@ pub fn jsonl(ts_ms: u64, event: &LogEvent) -> String {
         }
         LogEvent::IgnoredSender { from } => {
             json!({"ts": ts_ms, "event": "ignored_sender", "from": from})
+        }
+        LogEvent::SignatureRefused { from, reason } => {
+            json!({"ts": ts_ms, "event": "signature_refused", "from": from, "reason": reason})
+        }
+        LogEvent::UnsignedRefused { from, what } => {
+            json!({"ts": ts_ms, "event": "unsigned_refused", "from": from, "what": what})
         }
         LogEvent::Error { what } => json!({"ts": ts_ms, "event": "error", "what": clean(what)}),
     };
@@ -267,5 +287,35 @@ mod lines {
             })
             .collect();
         assert_eq!(events, ["started", "stopped"]);
+    }
+
+    #[test]
+    fn a_refused_signature_names_the_sender_and_a_fixed_reason_only() {
+        let value = parse(
+            7,
+            &LogEvent::SignatureRefused {
+                from: "alice@chat.example.org".to_owned(),
+                reason: "bad-signature".to_owned(),
+            },
+        );
+        assert_eq!(
+            value,
+            json!({"ts": 7, "event": "signature_refused", "from": "alice@chat.example.org", "reason": "bad-signature"})
+        );
+    }
+
+    #[test]
+    fn an_unsigned_refusal_names_the_sender_and_what_was_refused_only() {
+        let value = parse(
+            7,
+            &LogEvent::UnsignedRefused {
+                from: "bob@chat.example.org".to_owned(),
+                what: "approval".to_owned(),
+            },
+        );
+        assert_eq!(
+            value,
+            json!({"ts": 7, "event": "unsigned_refused", "from": "bob@chat.example.org", "what": "approval"})
+        );
     }
 }

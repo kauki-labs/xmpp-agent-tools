@@ -5,7 +5,7 @@
 //! agent gets no more prompts until `/new`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -18,6 +18,7 @@ use xmpp_agent_approvals::{
 };
 use xmpp_agent_client::router::{Local, Routed, route};
 use xmpp_agent_common::redact::redact;
+use xmpp_agent_signing::{Keys, Replay};
 use xmpp_agent_xmpp::Event;
 
 use crate::chat::Chat;
@@ -70,6 +71,22 @@ struct Waiting {
     options: Vec<PermOption>,
 }
 
+/// The wall clock, in seconds since the epoch. A test supplies its own.
+pub type WallClock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// What a loop needs to check signed messages.
+struct Signing {
+    keys: Arc<Keys>,
+    wall: WallClock,
+    replay: Replay,
+    /// The wall-clock second each pending approval was put to the approvers, by request id. Written by the loop, never read from a
+    /// message.
+    issued: HashMap<String, i64>,
+}
+
+/// How many signatures are remembered for the replay check.
+const REPLAY_MEMORY: usize = 4096;
+
 /// The loop and its state.
 pub struct Session<C, L> {
     chat: C,
@@ -95,6 +112,8 @@ pub struct Session<C, L> {
     /// The clock of the room limiter, in seconds since the loop was built.
     clock: Instant,
     metrics: Scope,
+    /// Set by [`Session::with_signing`]: the keys and the replay memory.
+    signing: Option<Signing>,
 }
 
 /// What a loop in room mode knows about its room.
@@ -158,7 +177,20 @@ impl<C: Chat, L: Log> Session<C, L> {
             room: None,
             clock: started,
             metrics: Scope::none(),
+            signing: None,
         }
+    }
+
+    /// Check signed messages with these keys, reading the time from `wall`. Without it every message counts as unsigned.
+    #[must_use]
+    pub fn with_signing(mut self, keys: Arc<Keys>, wall: WallClock) -> Self {
+        self.signing = Some(Signing {
+            keys,
+            wall,
+            replay: Replay::new(REPLAY_MEMORY),
+            issued: HashMap::new(),
+        });
+        self
     }
 
     /// Count this loop's events in `metrics`. Without it nothing is counted.
