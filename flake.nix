@@ -27,6 +27,9 @@
       # The NixOS module of the rights service. It runs nothing by itself: a host enables it.
       flake.nixosModules.xmpp-agent-rights = import ./nix/rights-module.nix { inherit (inputs) self; };
 
+      # The NixOS module of the agent. It runs nothing by itself: a host enables it.
+      flake.nixosModules.xmpp-agent = import ./nix/agent-module.nix { inherit (inputs) self; };
+
       perSystem =
         {
           config,
