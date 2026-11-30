@@ -11,7 +11,7 @@ use xmpp_agent::config::{ChatMode, Env, Settings};
 use xmpp_agent::discovery::Discovery;
 use xmpp_agent::log::{FileLog, Log, LogEvent, NoLog};
 use xmpp_agent::metrics::{Metrics, Scope};
-use xmpp_agent::rooms::{Delivery, Route, deliver, route_event};
+use xmpp_agent::rooms::{Delivery, Inbox, route_to_inboxes};
 use xmpp_agent::session::{Session, SessionError};
 use xmpp_agent_directory::{Live, write_snapshot};
 use xmpp_agent_xmpp::{Config as XmppConfig, Event, XmppClient};
@@ -176,8 +176,7 @@ impl Log for SharedLog {
 
 /// An event the router could not hand to a room's loop is dropped, never waited for: one room that is behind must not hold up the
 /// others or the shutdown signal. The drop goes to the operational log.
-fn drop_note(log: &std::sync::Arc<dyn Log>, metrics: &Scope, room: &str, delivery: Delivery) {
-    metrics.delivery(delivery);
+fn drop_note(log: &std::sync::Arc<dyn Log>, room: &str, delivery: Delivery) {
     let what = match delivery {
         Delivery::Sent => return,
         Delivery::Full => format!("room {room}: the loop is behind, an event was dropped"),
@@ -214,7 +213,7 @@ async fn run_rooms(settings: Settings, metrics: Metrics) -> Result<(), String> {
         Some(path) => std::sync::Arc::new(FileLog::new(&path)),
         None => std::sync::Arc::new(NoLog),
     };
-    let mut inboxes: Vec<(String, mpsc::Sender<Event>, Scope)> = Vec::new();
+    let mut inboxes: Vec<Inbox> = Vec::new();
     let mut loops = tokio::task::JoinSet::new();
     let mut started: Result<(), String> = Ok(());
     for room in &settings.join_rooms {
@@ -234,7 +233,11 @@ async fn run_rooms(settings: Settings, metrics: Metrics) -> Result<(), String> {
             break;
         }
         let (tx, mut rx) = mpsc::channel(64);
-        inboxes.push((room.clone(), tx, metrics.scope(Some(room))));
+        inboxes.push(Inbox {
+            room: room.clone(),
+            tx,
+            scope: metrics.scope(Some(room)),
+        });
         loops.spawn(async move {
             let outcome = session.run(&mut rx).await;
             session.shutdown().await;
@@ -246,19 +249,8 @@ async fn run_rooms(settings: Settings, metrics: Metrics) -> Result<(), String> {
         tokio::select! {
             event = events.recv() => {
                 let Some(event) = event else { break };
-                metrics.event(&event);
-                match route_event(&event, &settings.join_rooms) {
-                    Route::Room(room) => {
-                        if let Some((name, inbox, scope)) = inboxes.iter().find(|(name, _, _)| name == room) {
-                            drop_note(&log, scope, name, deliver(inbox, event));
-                        }
-                    }
-                    Route::All => {
-                        for (name, inbox, scope) in &inboxes {
-                            drop_note(&log, scope, name, deliver(inbox, event.clone()));
-                        }
-                    }
-                    Route::Drop => {}
+                for (room, delivery) in route_to_inboxes(event, &settings.join_rooms, &inboxes, &metrics) {
+                    drop_note(&log, &room, delivery);
                 }
             }
             ended = loops.join_next(), if !loops.is_empty() => {
@@ -297,6 +289,7 @@ async fn start_metrics(settings: &Settings) -> Result<Metrics, String> {
         let listener = tokio::net::TcpListener::bind(address)
             .await
             .map_err(|e| format!("cannot listen for metrics on {address}: {}", e.kind()))?;
+        eprintln!("metrics: listening on {address}");
         tokio::spawn(xmpp_agent::metrics::serve(listener, metrics.clone()));
     }
     Ok(metrics)

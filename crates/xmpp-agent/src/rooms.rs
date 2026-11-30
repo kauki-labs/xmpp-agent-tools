@@ -153,8 +153,25 @@ pub fn route_to_inboxes(
     inboxes: &[Inbox],
     metrics: &Metrics,
 ) -> Vec<(String, Delivery)> {
-    let _ = (event, rooms, inboxes, metrics);
-    Vec::new()
+    metrics.event(&event);
+    let send = |inbox: &Inbox, event: Event| {
+        let delivery = deliver(&inbox.tx, event);
+        inbox.scope.delivery(delivery);
+        (inbox.room.clone(), delivery)
+    };
+    match route_event(&event, rooms) {
+        Route::Room(room) => inboxes
+            .iter()
+            .find(|inbox| inbox.room == room)
+            .map(|inbox| send(inbox, event))
+            .into_iter()
+            .collect(),
+        Route::All => inboxes
+            .iter()
+            .map(|inbox| send(inbox, event.clone()))
+            .collect(),
+        Route::Drop => Vec::new(),
+    }
 }
 
 /// Whether the account named by this JID is another agent: `bot-<name>` or `sbx-<id>-<epoch>`, the names the provisioner makes.

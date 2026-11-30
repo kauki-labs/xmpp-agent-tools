@@ -106,7 +106,7 @@ Rules, in the order they apply to a message of a joined room:
 
 Off by default. Set `metrics_listen` (for example `127.0.0.1:9464`) and the process serves `GET /metrics` there in the Prometheus text
 format, and nothing else: another path gets 404, another method 405. There is no TLS and no authentication, so bind the loopback or the
-mesh interface that the scraper reaches, never a public one. A wildcard address is refused at load. A port that cannot be bound ends the
+mesh interface that the scraper reaches, never a public one. A wildcard address is refused at load, the IPv4-mapped form `::ffff:0.0.0.0` included. At most 16 connections are served at once; the rest are closed unanswered. The bound address is printed once on stderr at start. A port that cannot be bound ends the
 start with exit 1: an agent that was meant to be watched does not run unwatched.
 
 | Series | Type | Labels | Counts |
@@ -117,7 +117,7 @@ start with exit 1: an agent that was meant to be watched does not run unwatched.
 | `xmppagent_approvals_approved_total` | counter | `room` | decisions that allow |
 | `xmppagent_approvals_denied_total` | counter | `room` | decisions that deny, for any reason but a timeout (a refusal, a stop, a shutdown) |
 | `xmppagent_approvals_timed_out_total` | counter | `room` | approvals that nobody answered in time |
-| `xmppagent_messages_dropped_total` | counter | `room`, `reason` | `not_addressed`, `sender_not_allowed` (also a room that hides the real JID), `rate_limit`, `turn_cap`, `inbox_full` |
+| `xmppagent_messages_dropped_total` | counter | `room`, `reason` | `not_addressed`, `sender_not_allowed` (a request to the agent from someone who may not talk to it, also in a room that hides the real JID; other chatter of such senders counts as `not_addressed`), `rate_limit`, `turn_cap`, `inbox_full` |
 | `xmppagent_reconnects_total` | counter | none | completed reconnects of the chat connection, once for the process |
 | `xmppagent_acp_exits_total` | counter | `room` | times the agent process ended, for any reason |
 | `xmppagent_busy_sessions` | gauge | `room` | 1 while a turn is open, else 0 (one agent per room) |

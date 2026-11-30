@@ -346,7 +346,7 @@ impl<C: Chat, L: Log> Session<C, L> {
             return;
         }
         let Some(real) = real_jid else {
-            self.metrics.dropped(Dropped::SenderNotAllowed);
+            self.count_refused(body);
             self.log.record(&LogEvent::IgnoredSender {
                 from: format!("{room}/{nick}"),
             });
@@ -355,7 +355,7 @@ impl<C: Chat, L: Log> Session<C, L> {
         let sender = bare(&real);
         let may_talk = self.settings.allowed.contains(&sender);
         if !may_talk && !self.settings.approvers.contains(&sender) {
-            self.metrics.dropped(Dropped::SenderNotAllowed);
+            self.count_refused(body);
             self.log.record(&LogEvent::IgnoredSender { from: sender });
             return;
         }
@@ -369,11 +369,7 @@ impl<C: Chat, L: Log> Session<C, L> {
                 state.cap.admit(false);
             }
         }
-        let text = {
-            let names: Vec<&str> = self.harness_commands.iter().map(String::as_str).collect();
-            let nick = self.room.as_ref().map_or("", |state| state.nick.as_str());
-            addressed(body, nick, &names, &TERMINAL_COMMANDS)
-        };
+        let text = self.addressed_text(body);
         let Some(text) = text else {
             self.metrics.dropped(Dropped::NotAddressed);
             return;
@@ -401,6 +397,24 @@ impl<C: Chat, L: Log> Session<C, L> {
         self.dispatch(&sender, &text).await;
     }
 
+    /// The text of a room message that is for the agent, or `None`.
+    fn addressed_text(&self, body: &str) -> Option<String> {
+        let names: Vec<&str> = self.harness_commands.iter().map(String::as_str).collect();
+        let nick = self.room.as_ref().map_or("", |state| state.nick.as_str());
+        addressed(body, nick, &names, &TERMINAL_COMMANDS)
+    }
+
+    /// Count a message of a sender who may not talk to the agent. In a room only a message that asks the agent for something is a
+    /// refused request; the rest is chatter that nobody answers anyway and counts as `not_addressed`.
+    fn count_refused(&self, body: &str) {
+        let why = if self.room.is_some() && self.addressed_text(body).is_none() {
+            Dropped::NotAddressed
+        } else {
+            Dropped::SenderNotAllowed
+        };
+        self.metrics.dropped(why);
+    }
+
     /// An approver's answer to a pending approval. `true` when the message was dealt with here and must go no further. An approver may
     /// answer approvals without being allowed to talk to the agent; the broker decides who counts.
     async fn approval_reply(&mut self, sender: &str, body: &str, may_talk: bool) -> bool {
@@ -408,7 +422,7 @@ impl<C: Chat, L: Log> Session<C, L> {
         match reply.kind {
             ReplyKind::NotAReply if may_talk => false,
             ReplyKind::NotAReply => {
-                self.metrics.dropped(Dropped::SenderNotAllowed);
+                self.count_refused(body);
                 self.log.record(&LogEvent::IgnoredSender {
                     from: sender.to_owned(),
                 });

@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
 use xmpp_agent_approvals::{Behavior, Reason as ApprovalReason};
@@ -374,14 +375,20 @@ pub const MAX_CONNECTIONS: usize = 16;
 /// Serve [`Metrics::render`] on `listener` until the task is dropped: `GET /metrics` answers, anything else is refused. Every
 /// connection is read once, answered once and closed.
 pub async fn serve(listener: TcpListener, metrics: Metrics) {
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             // a failed accept (out of file descriptors, a reset) must not end the endpoint, nor spin
             tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
         };
+        // over the cap the stream is dropped, which closes it unanswered
+        let Ok(permit) = slots.clone().try_acquire_owned() else {
+            continue;
+        };
         let metrics = metrics.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             let _ = timeout(REQUEST_WAIT, answer(stream, &metrics)).await;
         });
     }
@@ -436,7 +443,8 @@ pub fn parse_listen(text: &str) -> Result<SocketAddr, String> {
     let address: SocketAddr = text
         .parse()
         .map_err(|_| "use an IP address and a port, like 127.0.0.1:9464".to_owned())?;
-    if address.ip().is_unspecified() {
+    // `::ffff:0.0.0.0` is the IPv4 wildcard in IPv6 clothes
+    if address.ip().to_canonical().is_unspecified() {
         return Err(
             "a wildcard address is refused: name the interface the scraper reaches".to_owned(),
         );
