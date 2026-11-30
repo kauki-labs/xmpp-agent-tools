@@ -271,7 +271,8 @@ async fn the_window_is_the_one_of_the_settings_to_the_second() {
     alice_says(&rig, &vector("loop.alice.room-prompt.asc")).await;
     rig.chat.wait_for(ROOM, "hello").await;
     clock.store(T0 + 101, Ordering::SeqCst);
-    alice_says(&rig, &vector("loop.alice.room-prompt-old.asc")).await; // created T0 - 3600
+    // the same signature a second later is out of the window (the freshness check comes before the replay memory)
+    alice_says(&rig, &vector("loop.alice.room-prompt.asc")).await;
     rig.chat.assert_quiet().await;
     assert_eq!(refusals(&rig), [(ALICE.to_owned(), "too-old".to_owned())]);
     rig.finish().await.expect("clean end");
@@ -387,7 +388,11 @@ async fn a_signature_made_before_the_request_was_issued_is_refused_and_the_reque
     rig.chat.assert_quiet().await;
     assert_eq!(
         refusals(&rig),
-        [(BOB.to_owned(), "too-old".to_owned()), (BOB.to_owned(), "too-old".to_owned())]
+        [
+            (BOB.to_owned(), "too-old".to_owned()),
+            // made before the loop started: refused for that, before the issue time is looked at
+            (BOB.to_owned(), "before-start".to_owned())
+        ]
     );
     assert_eq!(decided(&rig), 0);
     // it is still pending: an unsigned answer decides it as before
@@ -401,15 +406,15 @@ async fn a_signed_answer_that_does_not_name_this_agent_is_refused() {
     let (rig, clock) = room_rig(room_settings(), T0 - 10).await;
     ask_at(&rig, &clock, T0 - 10).await;
     clock.store(T0 + 5, Ordering::SeqCst);
-    // no name at all, and the name of another agent
+    // no name at all: with the id, and without it
     bob_says(&rig, &vector("loop.bob.room-approve.asc")).await;
-    bob_says(&rig, &vector("loop.bob.room-approve-other.asc")).await;
     bob_says(&rig, &vector("loop.bob.room-bare.asc")).await;
+    // the name of another agent: chatter for this one, which answers nothing
+    bob_says(&rig, &vector("loop.bob.room-approve-other.asc")).await;
     rig.chat.assert_quiet().await;
     assert_eq!(
         refusals(&rig),
         [
-            (BOB.to_owned(), "not-named".to_owned()),
             (BOB.to_owned(), "not-named".to_owned()),
             (BOB.to_owned(), "not-named".to_owned())
         ]
@@ -437,7 +442,7 @@ async fn one_signed_answer_decides_only_the_agent_it_names_when_two_agents_wait_
     helper.chat.assert_quiet().await;
     assert_eq!(decided(&other), 1);
     assert_eq!(decided(&helper), 0);
-    assert_eq!(refusals(&helper), [(BOB.to_owned(), "not-named".to_owned())]);
+    assert!(refusals(&helper).is_empty() && refusals(&other).is_empty());
     helper.finish().await.expect("clean end");
     other.finish().await.expect("clean end");
 }
@@ -452,8 +457,17 @@ async fn when_approvals_must_be_signed_every_unsigned_form_of_an_answer_is_ignor
         bob_says(&rig, text).await;
     }
     rig.chat.assert_quiet().await;
-    assert_eq!(unsigned_refusals(&rig).len(), 5, "{:?}", unsigned_refusals(&rig));
-    assert!(unsigned_refusals(&rig).iter().all(|(from, what)| from == BOB && what == "approval"));
+    assert_eq!(
+        unsigned_refusals(&rig).len(),
+        5,
+        "{:?}",
+        unsigned_refusals(&rig)
+    );
+    assert!(
+        unsigned_refusals(&rig)
+            .iter()
+            .all(|(from, what)| from == BOB && what == "approval")
+    );
     assert_eq!(decided(&rig), 0);
     // chatter that answers nothing is not an approval and is not logged as one
     bob_says(&rig, "hello").await;
@@ -475,20 +489,31 @@ async fn a_signed_approval_replayed_after_it_was_used_decides_nothing_more() {
     bob_says(&rig, &vector("loop.bob.room-approve-named.asc")).await;
     rig.chat.assert_quiet().await;
     assert_eq!(decided(&rig), 1);
-    assert_eq!(rig.chat.bodies(ROOM).iter().filter(|b| b.contains("allowed:allow")).count(), 1);
+    assert_eq!(
+        rig.chat
+            .bodies(ROOM)
+            .iter()
+            .filter(|b| b.contains("allowed:allow"))
+            .count(),
+        1
+    );
     rig.finish().await.expect("clean end");
 }
 
 // a restart
 
 #[tokio::test]
-async fn a_signature_made_before_the_agent_started_is_refused_so_a_restart_cannot_replay_a_prompt() {
+async fn a_signature_made_before_the_agent_started_is_refused_so_a_restart_cannot_replay_a_prompt()
+{
     // the loop starts at T0 + 100; the signed prompt was made at T0
     let (rig, clock) = rig_at(room_settings(), Some(ROOM), T0 + 100).await;
     clock.store(T0 + 110, Ordering::SeqCst);
     alice_says(&rig, &vector("loop.alice.room-prompt.asc")).await;
     rig.chat.assert_quiet().await;
-    assert_eq!(refusals(&rig), [(ALICE.to_owned(), "before-start".to_owned())]);
+    assert_eq!(
+        refusals(&rig),
+        [(ALICE.to_owned(), "before-start".to_owned())]
+    );
     rig.finish().await.expect("clean end");
 }
 

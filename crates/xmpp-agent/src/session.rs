@@ -13,8 +13,8 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout, timeout_at};
 use xmpp_agent_acp::{AcpSession, AgentEvent, Error as AcpError, PermOption, SpawnConfig};
 use xmpp_agent_approvals::{
-    Behavior, Broker, DEFAULT_MAX_PENDING, DENY_MESSAGE, Decision, Reason as ApprovalReason,
-    ReplyKind, answer_id,
+    Aims, Behavior, Broker, DEFAULT_MAX_PENDING, DENY_MESSAGE, Decision, Reason as ApprovalReason,
+    ReplyKind,
 };
 use xmpp_agent_client::router::{Local, Routed, route};
 use xmpp_agent_common::redact::redact;
@@ -84,6 +84,8 @@ struct Signing {
     /// The wall-clock second each pending approval was put to the approvers, by request id. Written by the loop, never read from a
     /// message.
     issued: HashMap<String, i64>,
+    /// The wall-clock second the loop was given its keys: no signature made before it counts.
+    started: i64,
 }
 
 /// How many signatures are remembered for the replay check.
@@ -124,11 +126,6 @@ struct RoomState {
     nick: String,
     limiter: RateLimiter,
     cap: TurnCap,
-}
-
-/// Placeholder until the loop asks the broker what a text would answer.
-fn shaped_like_answer(_text: &str) -> bool {
-    false
 }
 
 /// What `Session::inbound` makes of a message.
@@ -202,11 +199,13 @@ impl<C: Chat, L: Log> Session<C, L> {
     /// Check signed messages with these keys, reading the time from `wall`. Without it every message counts as unsigned.
     #[must_use]
     pub fn with_signing(mut self, keys: Arc<Keys>, wall: WallClock) -> Self {
+        let started = wall();
         self.signing = Some(Signing {
             keys,
             wall,
             replay: Replay::new(REPLAY_MEMORY),
             issued: HashMap::new(),
+            started,
         });
         self
     }
@@ -490,8 +489,7 @@ impl<C: Chat, L: Log> Session<C, L> {
         if !verified
             && self.settings.signing.require_approvals
             && self.settings.approvers.iter().any(|jid| jid == sender)
-            && shaped_like_answer(body)
-            && !self.broker().pending(Some(CONTEXT)).is_empty()
+            && self.broker().aims_at(CONTEXT, body) != Aims::Nothing
         {
             self.log.record(&LogEvent::UnsignedRefused {
                 from: sender.to_owned(),
@@ -615,24 +613,39 @@ impl<C: Chat, L: Log> Session<C, L> {
             Ok(signed) => signed,
             Err(refusal) => return self.refuse_signature(sender, refusal.as_str()),
         };
-        let id = answer_id(&signed.body).map(str::to_owned);
-        let pending: Vec<String> = self
-            .broker()
-            .pending(Some(CONTEXT))
-            .iter()
-            .map(|request| request.request_id.clone())
-            .collect();
-        let issued = id
+        // A signature made before this process started could be a capture from an earlier run: refused, whatever it says.
+        let started = self
+            .signing
             .as_ref()
-            .filter(|id| pending.contains(id))
-            .and_then(|id| self.signing.as_ref()?.issued.get(id).copied());
-        // An answer to a request is only good if it was made after the agent asked; anything else is a prompt with a window.
-        let since = issued.map_or(Since::Window(window), Since::Issued);
+            .map_or(i64::MAX, |signing| signing.started);
+        if signed.created < started {
+            return self.refuse_signature(sender, "before-start");
+        }
+        // In a room the agent must be named, so one signature cannot answer the requests of two agents; a one-to-one chat names it by
+        // the `to:` line. The text the broker and the router see is the text after the name.
+        let named = if self.room.is_some() {
+            self.addressed_text(&signed.body)
+        } else {
+            Some(signed.body.clone())
+        };
+        let aims = self
+            .broker()
+            .aims_at(CONTEXT, named.as_deref().unwrap_or(&signed.body));
+        let (text, since) = match (aims, named) {
+            (Aims::Nothing, _) => (signed.body.clone(), Since::Window(window)),
+            (_, None) => return self.refuse_signature(sender, "not-named"),
+            (Aims::Ambiguous, Some(_)) => return self.refuse_signature(sender, "ambiguous"),
+            (Aims::Request(id), Some(named)) => {
+                // An answer to a request is only good if it was made after the agent asked, with the id or without.
+                let issued = self
+                    .signing
+                    .as_ref()
+                    .and_then(|s| s.issued.get(&id).copied());
+                (named, issued.map_or(Since::Window(window), Since::Issued))
+            }
+        };
         if let Err(refusal) = check_fresh(&signed, &target, since, now, skew) {
             return self.refuse_signature(sender, refusal.as_str());
-        }
-        if id.is_none() && shaped_like_answer(&signed.body) && !pending.is_empty() {
-            return self.refuse_signature(sender, "approval-without-id");
         }
         let admitted = self.signing.as_mut().map_or(Ok(()), |signing| {
             signing.replay.admit(sender, &signed, now, window)
@@ -641,7 +654,7 @@ impl<C: Chat, L: Log> Session<C, L> {
             return self.refuse_signature(sender, refusal.as_str());
         }
         Inbound::Take {
-            text: neutralise(&signed.body),
+            text: neutralise(&text),
             signed: Some(signed),
         }
     }
