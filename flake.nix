@@ -83,6 +83,12 @@
               package = xat.agentPackage;
               module = inputs.self.darwinModules.xmpp-agent or null;
             }
+            // import ./nix/overlay-check.nix {
+              inherit inputs pkgs;
+              overlay = inputs.self.overlays.default or null;
+              nixosModule = inputs.self.nixosModules.xmpp-agent;
+              rightsModule = inputs.self.nixosModules.xmpp-agent-rights;
+            }
             // import ./nix/packages-check.nix {
               inherit pkgs;
               packages = config.packages;
