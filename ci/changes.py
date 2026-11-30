@@ -1,8 +1,8 @@
 """Classify the changed paths of a pull request so that jobs that do not apply are skipped.
 
 `code`: anything that is not documentation, a workflow file or a blank line. Fail-safe: an unknown file type, a script under docs/, or an
-empty list all run the code jobs. `workflows`: anything under .github/. `rust`: anything under crates/, a .rs or .nix file, a Cargo, toolchain or flake manifest or config, or an
-empty list.
+empty list all run the code jobs. `workflows`: anything under .github/. `rust`: anything under crates/, a .rs or .nix file, a Cargo, toolchain or flake manifest or config, the pull request workflow
+that defines the job, or an empty list.
 Reads one path per line from stdin and writes `code`, `workflows` and `rust` as `name=true|false` to $GITHUB_OUTPUT (or stdout).
 """
 from __future__ import annotations
@@ -10,6 +10,8 @@ from __future__ import annotations
 import sys
 
 _DOC_SUFFIXES = (".md",)
+# The workflow that defines the rust job: a change to it must run that job, or a new step there is never exercised on its own pull request.
+_RUST_WORKFLOW = ".github/workflows/pr.yaml"
 _RUST_FILES = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml", "rustfmt.toml", ".rustfmt.toml", "clippy.toml", "flake.nix", "flake.lock"}
 
 
@@ -18,7 +20,7 @@ def _is_doc(path):
 
 
 def _is_rust(path):
-    return path.endswith((".rs", ".nix")) or path.startswith((".cargo/", "crates/")) or path.rsplit("/", 1)[-1] in _RUST_FILES
+    return path.endswith((".rs", ".nix")) or path.startswith((".cargo/", "crates/")) or path.rsplit("/", 1)[-1] in _RUST_FILES or path == _RUST_WORKFLOW
 
 
 def classify(paths):
