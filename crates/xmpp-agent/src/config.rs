@@ -808,6 +808,18 @@ impl Settings {
             None => None,
         };
 
+        let xmpp_proxy = match set(&env.xmpp_proxy).or_else(|| raw.xmpp_proxy.clone()) {
+            Some(text) => {
+                xmpp_agent_xmpp::parse_proxy(&text)
+                    .map_err(|reason| invalid("xmpp_proxy", &reason))?;
+                // no SRV lookup runs through a proxy: the server must be named
+                if server.is_none() {
+                    return Err(invalid("xmpp_proxy", "needs server_host"));
+                }
+                Some(text)
+            }
+            None => None,
+        };
         let signing = signing(env, raw.signing.as_ref(), &allowed, &approvers)?;
 
         Ok(Self {
@@ -847,7 +859,7 @@ impl Settings {
             room_rate_limit,
             agent_turn_cap,
             metrics_listen,
-            xmpp_proxy: None,
+            xmpp_proxy,
             signing,
         })
     }

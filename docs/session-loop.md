@@ -39,6 +39,7 @@ refused. The password comes from `XAT_PASSWORD`, or from the file named by `pass
 | `[directory]` `document` | `XAT_DIRECTORY_DOCUMENT` | none; required by the `directory` capability |
 | `[rooms]` `config` | `XAT_ROOMS_CONFIG` | none; required by the `rooms` capability |
 | `metrics_listen` (`IP:port`) | `XAT_METRICS_LISTEN` | none: no endpoint. A wildcard address (`0.0.0.0`, `::`), port 0, a host name and a bad value are refused ([Metrics](#metrics)) |
+| `xmpp_proxy` (`HOST:PORT` or `http://HOST:PORT`) | `XAT_XMPP_PROXY` | none: connect directly. The XMPP connection goes through this HTTP CONNECT proxy, for a host with no network of its own (a sandy guest reaches the world through a relay on `127.0.0.1:3128`). Needs `server_host`, because no SRV lookup runs through a proxy. TLS and the certificate check still run end to end with the server. Another scheme, a user name or password in the value, a path, no port and port 0 are refused at load (exit 2), and the message never repeats the value. The value is not logged. A proxy that answers anything but 200 ends the start (exit 1) |
 
 Unknown keys are refused at every level, `[directory]` and `[rooms]` included. `--check-config` validates all of them and exits 2 when one is bad.
 
