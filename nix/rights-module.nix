@@ -16,8 +16,9 @@ in
 
     package = mkOption {
       type = types.package;
-      default = self.packages.${pkgs.stdenv.hostPlatform.system}.xmpp-agent-rights;
-      defaultText = lib.literalExpression "xmpp-agent-tools.packages.\${system}.xmpp-agent-rights";
+      default =
+        pkgs.xmpp-agent-rights or self.packages.${pkgs.stdenv.hostPlatform.system}.xmpp-agent-rights;
+      defaultText = lib.literalExpression "pkgs.xmpp-agent-rights or xmpp-agent-tools.packages.\${system}.xmpp-agent-rights";
       description = "The service package.";
     };
 

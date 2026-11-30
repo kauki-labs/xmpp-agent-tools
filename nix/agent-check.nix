@@ -58,7 +58,11 @@ let
     );
   render = extra: (evaluated extra).config.services.xmpp-agent.settings;
   toml = extra: (pkgs.formats.toml { }).generate "agent.toml" (render extra);
-  failed = extra: builtins.filter (a: !a.assertion) (evaluated extra).config.assertions;
+  # Only this module's assertions: a bare NixOS system also fails its own (no boot loader, no root file system).
+  failed =
+    extra:
+    builtins.filter (a: !a.assertion && lib.hasPrefix "xmpp-agent:" a.message)
+      (evaluated extra).config.assertions;
   messages = extra: builtins.toJSON (map (a: a.message) (failed extra));
   # An option value outside the agent's bounds must fail at evaluation, not later in `--check-config`.
   refused = extra: !(builtins.tryEval (builtins.deepSeq (render extra) true)).success;
@@ -192,12 +196,16 @@ in
   '';
 
   # Its parser refuses an unknown key, so a password written into the file stops the start: the check fails if the module ever lets one through.
+  # The parser reports the line only, never the key or its value, so the error must name neither.
   agent-settings-unknown-key = pkgs.runCommand "xmpp-agent-settings-unknown-key" { } ''
     export XAT_PASSWORD=placeholder XAT_CWD="$PWD"
     cp ${toml { }} bad.toml && chmod u+w bad.toml
     echo 'password = "placeholder"' >> bad.toml
-    ! ${package}/bin/xmpp-agent --check-config --config bad.toml 2> err
-    grep -q 'password' err
+    code=0
+    ${package}/bin/xmpp-agent --check-config --config bad.toml 2> err || code=$?
+    test "$code" = 2
+    grep -q 'not valid TOML' err
+    ! grep -q 'placeholder' err
     touch $out
   '';
 

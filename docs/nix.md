@@ -7,8 +7,14 @@ and share one option set (`nix/agent-options.nix`), so they cannot drift.
 | --- | --- |
 | `packages.<system>.xmpp-agent` | The `xmpp-agent` binary. `nix run .#xmpp-agent -- --config agent.toml`. |
 | `packages.<system>.xmpp-agent-provision` | The `xmpp-agent-provision` binary (creates bot accounts). |
+| `overlays.default` | Adds `pkgs.xmpp-agent`, `pkgs.xmpp-agent-provision` and `pkgs.xmpp-agent-rights` to your `pkgs`, built for its platform. |
 | `nixosModules.xmpp-agent` | A hardened systemd unit. The password is a systemd credential. |
 | `darwinModules.xmpp-agent` | A launchd user agent. The plist holds paths only. |
+
+With the overlay (`nixpkgs.overlays = [ inputs.xmpp-agent-tools.overlays.default ];`) you can write
+`environment.systemPackages = [ pkgs.xmpp-agent ];`. Your `nixpkgs` stays yours: the flake does not need to follow it. The modules take
+`pkgs.xmpp-agent` (or `pkgs.xmpp-agent-rights`) as the `package` default when your `pkgs` has it, and this flake's own package
+otherwise, so the overlay is optional.
 
 Both packages build for `x86_64-linux`, `aarch64-linux`, `x86_64-darwin` and `aarch64-darwin`.
 
@@ -51,6 +57,9 @@ existing user instead. On macOS the launchd user agent runs as the logged-in use
 | `xmppProxy` | string | `null` | HTTP CONNECT proxy for the XMPP connection, `HOST:PORT` or `http://HOST:PORT`; needs `serverHost`. No user name or password: a value with one is refused at evaluation. Direct when `null`. |
 | `user` (NixOS only) | string | `null` | Run as this user instead of a transient one. |
 | `outputPath` (macOS only) | string | `null` | File for the process's stdout and stderr. |
+
+On macOS, set `system.primaryUser` to the user that runs the agent: nix-darwin applies a per-user launchd agent to it, and the module
+refuses to evaluate without it. Every nix-darwin configuration also needs `system.stateVersion`.
 
 A `null` option is left out of the file, so the agent's own default applies. The keys and their defaults are in
 [session-loop.md](session-loop.md#config).
