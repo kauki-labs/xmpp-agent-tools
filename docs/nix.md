@@ -8,6 +8,7 @@ and share one option set (`nix/agent-options.nix`), so they cannot drift.
 | `packages.<system>.xmpp-agent` | The `xmpp-agent` binary. `nix run .#xmpp-agent -- --config agent.toml`. |
 | `packages.<system>.xmpp-agent-provision` | The `xmpp-agent-provision` binary (creates bot accounts). |
 | `overlays.default` | Adds `pkgs.xmpp-agent`, `pkgs.xmpp-agent-provision` and `pkgs.xmpp-agent-rights` to your `pkgs`, built for its platform. |
+| `nixosModules.default`, `darwinModules.default` | One import for a host: the agent and the rights service on NixOS, the agent on macOS. The modules below stay exported one by one. |
 | `nixosModules.xmpp-agent` | A hardened systemd unit. The password is a systemd credential. |
 | `darwinModules.xmpp-agent` | A launchd user agent. The plist holds paths only. |
 
