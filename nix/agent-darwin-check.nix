@@ -1,0 +1,96 @@
+# Checks of the xmpp-agent darwin module. nix-darwin is not an input of this flake, so the check declares the one option the module
+# defines (`launchd.user.agents`), in the shape nix-darwin gives it. It is an evaluation: it needs no Mac and no network.
+{
+  inputs,
+  pkgs,
+  package,
+  module,
+}:
+let
+  lib = pkgs.lib;
+  evaluated =
+    extra:
+    lib.evalModules {
+      modules = [
+        (
+          { lib, ... }:
+          {
+            options = {
+              assertions = lib.mkOption {
+                type = lib.types.listOf lib.types.attrs;
+                default = [ ];
+              };
+              launchd.user.agents = lib.mkOption {
+                type = lib.types.attrsOf (
+                  lib.types.submodule {
+                    options.serviceConfig = lib.mkOption { type = lib.types.attrs; };
+                  }
+                );
+                default = { };
+              };
+            };
+            config._module.args.pkgs = pkgs;
+          }
+        )
+        (
+          assert lib.assertMsg (module != null) "darwinModules.xmpp-agent is not exported";
+          module
+        )
+        {
+          services.xmpp-agent = {
+            enable = true;
+            package = pkgs.writeShellScriptBin "xmpp-agent" "";
+            jid = "agent@chat.example.org";
+            passwordFile = "/Users/user/.config/xmpp-agent/password";
+            cwd = "/Users/user/work";
+            allowed = [ "alice@chat.example.org" ];
+            approvers = [ "alice@chat.example.org" ];
+            logPath = "/Users/user/Library/Logs/xmpp-agent.log";
+          }
+          // extra;
+        }
+      ];
+    };
+  render = extra: (evaluated extra).config.services.xmpp-agent.settings;
+  toml = extra: (pkgs.formats.toml { }).generate "agent.toml" (render extra);
+  agentConfig = extra: (evaluated extra).config.launchd.user.agents.xmpp-agent.serviceConfig;
+  # Store paths are cut to their name: the check must not build the stub package.
+  describe = extra: builtins.unsafeDiscardStringContext (builtins.toJSON (agentConfig extra));
+  failed = extra: builtins.filter (a: !a.assertion) (evaluated extra).config.assertions;
+  messages = extra: builtins.toJSON (map (a: a.message) (failed extra));
+in
+{
+  agent-darwin-module =
+    pkgs.runCommand "xmpp-agent-darwin-module" { nativeBuildInputs = [ pkgs.jq ]; }
+      ''
+        echo '${describe { }}' > agent.json
+        jq -e '.ProgramArguments | length == 3 and (.[0] | test("xmpp-agent$")) and .[1] == "--config"' agent.json
+        jq -e '.RunAtLoad == true and .KeepAlive == true' agent.json
+        jq -e '.WorkingDirectory == "/Users/user/work"' agent.json
+        echo '${describe { outputPath = "/Users/user/Library/Logs/xmpp-agent.out"; }}' > out.json
+        jq -e '.StandardOutPath == "/Users/user/Library/Logs/xmpp-agent.out" and .StandardErrorPath == .StandardOutPath' out.json
+        touch $out
+      '';
+
+  # The binary accepts the file the module writes, with the password file path, not a secret, in it.
+  agent-darwin-settings = pkgs.runCommand "xmpp-agent-darwin-settings" { } ''
+    export XAT_PASSWORD=placeholder XAT_CWD="$PWD"
+    grep -q 'password_file = "/Users/user/.config/xmpp-agent/password"' ${toml { }}
+    ${package}/bin/xmpp-agent --check-config --config ${toml { }} | grep -q 'config ok'
+    touch $out
+  '';
+
+  # The launchd file is world-readable: it holds no secret, only paths, and a password file in the store is refused.
+  agent-darwin-no-secret =
+    pkgs.runCommand "xmpp-agent-darwin-no-secret" { nativeBuildInputs = [ pkgs.jq ]; }
+      ''
+        echo '${describe { }}' > agent.json
+        ! grep -qi -e password agent.json
+        ! grep -q 'EnvironmentVariables' agent.json
+        echo '${messages { passwordFile = "${pkgs.hello}/share/password"; }}' > refused.json
+        jq -e 'length >= 1 and (.[0] | test("password"))' refused.json
+        echo '${messages { }}' > ok.json
+        jq -e 'length == 0' ok.json
+        touch $out
+      '';
+}

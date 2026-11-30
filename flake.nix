@@ -30,6 +30,9 @@
       # The NixOS module of the agent. It runs nothing by itself: a host enables it.
       flake.nixosModules.xmpp-agent = import ./nix/agent-module.nix { inherit (inputs) self; };
 
+      # The nix-darwin module of the agent: a launchd user agent. It runs nothing by itself: a host enables it.
+      flake.darwinModules.xmpp-agent = import ./nix/agent-darwin-module.nix { inherit (inputs) self; };
+
       perSystem =
         {
           config,
@@ -74,6 +77,11 @@
               inherit inputs pkgs;
               package = xat.agentPackage;
               module = inputs.self.nixosModules.xmpp-agent or null;
+            }
+            // import ./nix/agent-darwin-check.nix {
+              inherit inputs pkgs;
+              package = xat.agentPackage;
+              module = inputs.self.darwinModules.xmpp-agent or null;
             }
             // import ./nix/packages-check.nix {
               inherit pkgs;
