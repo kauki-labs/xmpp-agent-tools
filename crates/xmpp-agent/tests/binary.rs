@@ -203,3 +203,116 @@ fn check_config_should_exit_two_for_a_bad_launch_value_from_the_file_or_the_envi
         assert!(!text(&out.stderr).contains("pw-launch-2"), "{name}");
     }
 }
+
+fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.local_addr().expect("address").port()
+}
+
+#[test]
+fn check_config_should_refuse_a_wildcard_metrics_address_and_accept_a_loopback_one() {
+    let env = [("XAT_PASSWORD", "pw")];
+    for (address, code) in [
+        ("0.0.0.0:9464", 2),
+        ("127.0.0.1:0", 2),
+        ("127.0.0.1:9464", 0),
+    ] {
+        let path = write_config(
+            "metrics-addr",
+            &format!("{GOOD}metrics_listen = \"{address}\"\n"),
+        );
+        let out = run(
+            &["--config", path.to_str().expect("utf8"), "--check-config"],
+            &env,
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(code),
+            "{address}: {}",
+            text(&out.stderr)
+        );
+        if code == 2 {
+            assert!(
+                text(&out.stderr).contains("metrics_listen"),
+                "{}",
+                text(&out.stderr)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_run_should_fail_closed_when_the_metrics_address_is_taken() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = taken.local_addr().expect("address").port();
+    let path = write_config(
+        "metrics-taken",
+        &format!("{GOOD}metrics_listen = \"127.0.0.1:{port}\"\n"),
+    );
+    let out = run(
+        &["--config", path.to_str().expect("utf8")],
+        &[("XAT_PASSWORD", "pw")],
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("cannot listen for metrics"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn a_running_binary_should_serve_the_counters_on_the_configured_address_and_nowhere_else() {
+    use std::io::{Read, Write};
+    // A server that accepts and never speaks keeps the client connecting, so the process stays up while the endpoint is scraped.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let server_port = silent.local_addr().expect("address").port();
+    let metrics_port = free_port();
+    let path = write_config(
+        "metrics-serve",
+        &format!(
+            "{GOOD}server_host = \"127.0.0.1\"\nserver_port = {server_port}\nmetrics_listen = \"127.0.0.1:{metrics_port}\"\n"
+        ),
+    );
+    let mut child = Command::new(BIN)
+        .args(["--config", path.to_str().expect("utf8")])
+        .env_clear()
+        .env("XAT_PASSWORD", "pw-for-the-scrape-test")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+    let address = format!("127.0.0.1:{metrics_port}");
+    let started = std::time::Instant::now();
+    let reply = loop {
+        match std::net::TcpStream::connect(&address) {
+            Ok(mut stream) => {
+                stream
+                    .write_all(b"GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n")
+                    .expect("write");
+                let mut out = String::new();
+                stream.read_to_string(&mut out).expect("read");
+                break out;
+            }
+            Err(_) if started.elapsed() < std::time::Duration::from_secs(20) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                panic!("the endpoint never came up: {error}");
+            }
+        }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+    assert!(
+        reply.contains("xmppagent_turns_started_total 0\n"),
+        "{reply}"
+    );
+    assert!(reply.contains("xmppagent_busy_sessions 0\n"), "{reply}");
+    assert!(
+        !reply.contains("pw-for-the-scrape-test") && !reply.contains("alice"),
+        "{reply}"
+    );
+}

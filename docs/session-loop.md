@@ -38,6 +38,7 @@ refused. The password comes from `XAT_PASSWORD`, or from the file named by `pass
 | `capabilities` (list of `rooms`, `directory`) | `XAT_CAPABILITIES` (comma or space separated, the variable `xmpp-agent-rooms` reads too) | none. An unknown name is refused. Each one adds an MCP server to the agent's session (see below) |
 | `[directory]` `document` | `XAT_DIRECTORY_DOCUMENT` | none; required by the `directory` capability |
 | `[rooms]` `config` | `XAT_ROOMS_CONFIG` | none; required by the `rooms` capability |
+| `metrics_listen` (`IP:port`) | `XAT_METRICS_LISTEN` | none: no endpoint. A wildcard address (`0.0.0.0`, `::`), port 0, a host name and a bad value are refused ([Metrics](#metrics)) |
 
 Unknown keys are refused at every level, `[directory]` and `[rooms]` included. `--check-config` validates all of them and exits 2 when one is bad.
 
@@ -100,6 +101,33 @@ Rules, in the order they apply to a message of a joined room:
    as `room limit` errors and answered with nothing.
 
 `xmpp-agent` writes no chat states in a room. The live snapshot of the directory tools lists the joined rooms and their occupants.
+
+## Metrics
+
+Off by default. Set `metrics_listen` (for example `127.0.0.1:9464`) and the process serves `GET /metrics` there in the Prometheus text
+format, and nothing else: another path gets 404, another method 405. There is no TLS and no authentication, so bind the loopback or the
+mesh interface that the scraper reaches, never a public one. A wildcard address is refused at load. A port that cannot be bound ends the
+start with exit 1: an agent that was meant to be watched does not run unwatched.
+
+| Series | Type | Labels | Counts |
+| ------ | ---- | ------ | ------ |
+| `xmppagent_turns_started_total` | counter | `room` | prompts that reached the agent |
+| `xmppagent_turns_ended_total` | counter | `room`, `stop_reason` | turns that ended; `stop_reason` is `end_turn`, `max_tokens`, `max_turn_requests`, `refusal`, `cancelled` or `other` |
+| `xmppagent_approvals_asked_total` | counter | `room` | approvals asked of a human |
+| `xmppagent_approvals_approved_total` | counter | `room` | decisions that allow |
+| `xmppagent_approvals_denied_total` | counter | `room` | decisions that deny, for any reason but a timeout (a refusal, a stop, a shutdown) |
+| `xmppagent_approvals_timed_out_total` | counter | `room` | approvals that nobody answered in time |
+| `xmppagent_messages_dropped_total` | counter | `room`, `reason` | `not_addressed`, `sender_not_allowed` (also a room that hides the real JID), `rate_limit`, `turn_cap`, `inbox_full` |
+| `xmppagent_reconnects_total` | counter | none | completed reconnects of the chat connection, once for the process |
+| `xmppagent_acp_exits_total` | counter | `room` | times the agent process ended, for any reason |
+| `xmppagent_busy_sessions` | gauge | `room` | 1 while a turn is open, else 0 (one agent per room) |
+
+Labels are bounded. `room` is a room JID from `join_rooms`, as the settings spell it, and is absent in direct-message mode. `reason`
+and `stop_reason` come from closed sets in the code; the stop reason is chosen by the agent, so any text outside the set counts as
+`other`. A message body, a sender, a nickname and a secret are never a label. Every series is printed from the start at 0. A restart
+resets the counters, which is what `rate()` expects.
+
+Dashboards and alert rules are not part of this repository.
 
 ## Test against a real Prosody
 

@@ -7,6 +7,11 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
 
 use xmpp_agent_approvals::{Behavior, Reason as ApprovalReason};
 use xmpp_agent_xmpp::Event;
@@ -133,12 +138,148 @@ impl Metrics {
 
     /// Count a change of the connection once for the process: a completed reconnect.
     pub fn event(&self, event: &Event) {
-        let _ = event;
+        count_reconnect(&self.inner, event);
     }
 
-    /// The text of the endpoint, Prometheus format 0.0.4.
+    /// The text of the endpoint, Prometheus format 0.0.4. Every series is there from the start, at zero, so a rate has a first sample.
     pub fn render(&self) -> String {
+        let slots = &self.inner.slots;
+        let mut out = String::new();
+        let mut family =
+            |name: &str, kind: &str, help: &str, lines: &mut dyn FnMut(&mut String)| {
+                out.push_str(&format!("# HELP {name} {help}\n# TYPE {name} {kind}\n"));
+                lines(&mut out);
+            };
+        let simple = |name: &'static str, read: fn(&Slot) -> &AtomicU64| {
+            move |out: &mut String| {
+                for slot in slots {
+                    line(out, name, slot, None, read(slot));
+                }
+            }
+        };
+        family(
+            "xmppagent_turns_started_total",
+            "counter",
+            "Prompts that reached the agent.",
+            &mut simple("xmppagent_turns_started_total", |s| &s.started),
+        );
+        family(
+            "xmppagent_turns_ended_total",
+            "counter",
+            "Turns that ended, by the stop reason of the agent (unknown ones are other).",
+            &mut |out| {
+                for slot in slots {
+                    for (index, reason) in STOP_REASONS.iter().enumerate() {
+                        let label = ("stop_reason", *reason);
+                        line(
+                            out,
+                            "xmppagent_turns_ended_total",
+                            slot,
+                            Some(label),
+                            &slot.ended[index],
+                        );
+                    }
+                }
+            },
+        );
+        family(
+            "xmppagent_approvals_asked_total",
+            "counter",
+            "Approvals asked of a human.",
+            &mut simple("xmppagent_approvals_asked_total", |s| &s.asked),
+        );
+        family(
+            "xmppagent_approvals_approved_total",
+            "counter",
+            "Approvals that were allowed.",
+            &mut simple("xmppagent_approvals_approved_total", |s| &s.approved),
+        );
+        family(
+            "xmppagent_approvals_denied_total",
+            "counter",
+            "Approvals that were denied, for any reason but a timeout.",
+            &mut simple("xmppagent_approvals_denied_total", |s| &s.denied),
+        );
+        family(
+            "xmppagent_approvals_timed_out_total",
+            "counter",
+            "Approvals that nobody answered in time.",
+            &mut simple("xmppagent_approvals_timed_out_total", |s| &s.timed_out),
+        );
+        family(
+            "xmppagent_messages_dropped_total",
+            "counter",
+            "Messages that did not become a turn, by reason.",
+            &mut |out| {
+                for slot in slots {
+                    for (index, why) in Dropped::ALL.iter().enumerate() {
+                        let label = ("reason", why.label());
+                        line(
+                            out,
+                            "xmppagent_messages_dropped_total",
+                            slot,
+                            Some(label),
+                            &slot.dropped[index],
+                        );
+                    }
+                }
+            },
+        );
+        family(
+            "xmppagent_reconnects_total",
+            "counter",
+            "Reconnects of the chat connection.",
+            &mut |out| {
+                let count = self.inner.reconnects.load(Ordering::Relaxed);
+                out.push_str(&format!("xmppagent_reconnects_total {count}\n"));
+            },
+        );
+        family(
+            "xmppagent_acp_exits_total",
+            "counter",
+            "Times the agent process ended.",
+            &mut simple("xmppagent_acp_exits_total", |s| &s.acp_exits),
+        );
+        family(
+            "xmppagent_busy_sessions",
+            "gauge",
+            "Sessions with a turn open now.",
+            &mut simple("xmppagent_busy_sessions", |s| &s.busy),
+        );
+        out
+    }
+}
+
+/// One series: `name{room="..",extra="..."} value`.
+fn line(out: &mut String, name: &str, slot: &Slot, extra: Option<(&str, &str)>, value: &AtomicU64) {
+    let mut labels: Vec<String> = Vec::new();
+    if let Some(room) = &slot.room {
+        labels.push(format!("room=\"{}\"", escape(room)));
+    }
+    if let Some((key, text)) = extra {
+        labels.push(format!("{key}=\"{}\"", escape(text)));
+    }
+    let labels = if labels.is_empty() {
         String::new()
+    } else {
+        format!("{{{}}}", labels.join(","))
+    };
+    out.push_str(&format!(
+        "{name}{labels} {}\n",
+        value.load(Ordering::Relaxed)
+    ));
+}
+
+/// A label value in the text format: backslash, quote and newline are escaped.
+fn escape(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+}
+
+fn count_reconnect(inner: &Inner, event: &Event) {
+    if matches!(event, Event::Reconnected { .. }) {
+        inner.reconnects.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -148,54 +289,159 @@ impl Scope {
         Self::default()
     }
 
+    fn slot(&self) -> Option<&Slot> {
+        self.metrics
+            .as_ref()
+            .map(|(inner, index)| &inner.slots[*index])
+    }
+
     /// A prompt reached the agent.
-    pub fn turn_started(&self) {}
+    pub fn turn_started(&self) {
+        if let Some(slot) = self.slot() {
+            slot.started.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 
     /// A turn ended with the agent's `stop_reason`, which is mapped to a closed set.
     pub fn turn_ended(&self, stop_reason: &str) {
-        let _ = stop_reason;
+        if let Some(slot) = self.slot() {
+            slot.ended[stop_bucket(stop_reason)].fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// A human was asked to decide a request.
-    pub fn approval_asked(&self) {}
+    pub fn approval_asked(&self) {
+        if let Some(slot) = self.slot() {
+            slot.asked.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 
-    /// A request got its decision.
+    /// A request got its decision: allowed, timed out, or denied for any other reason.
     pub fn approval_decided(&self, behavior: Behavior, reason: ApprovalReason) {
-        let _ = (behavior, reason);
+        let Some(slot) = self.slot() else { return };
+        let counter = match (behavior, reason) {
+            (Behavior::Allow, _) => &slot.approved,
+            (Behavior::Deny, ApprovalReason::Timeout) => &slot.timed_out,
+            (Behavior::Deny, _) => &slot.denied,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
     }
 
     /// A message was dropped for `why`.
     pub fn dropped(&self, why: Dropped) {
-        let _ = why;
+        if let Some(slot) = self.slot() {
+            let index = Dropped::ALL.iter().position(|d| *d == why).unwrap_or(0);
+            slot.dropped[index].fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// What became of an event handed to the room's inbox: a full inbox is a drop.
     pub fn delivery(&self, delivery: Delivery) {
-        let _ = delivery;
+        if delivery == Delivery::Full {
+            self.dropped(Dropped::InboxFull);
+        }
     }
 
     /// The agent process of this room ended.
-    pub fn acp_exit(&self) {}
+    pub fn acp_exit(&self) {
+        if let Some(slot) = self.slot() {
+            slot.acp_exits.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 
     /// Whether a turn is open in this room now.
     pub fn set_busy(&self, busy: bool) {
-        let _ = busy;
+        if let Some(slot) = self.slot() {
+            slot.busy.store(u64::from(busy), Ordering::Relaxed);
+        }
     }
 
     /// Count a completed reconnect, for a loop that serves direct messages.
     pub fn event(&self, event: &Event) {
-        let _ = event;
+        if let Some((inner, _)) = &self.metrics {
+            count_reconnect(inner, event);
+        }
     }
 }
 
-/// Serve [`Metrics::render`] on `listener` until the task is dropped: `GET /metrics` answers, anything else is refused.
-pub async fn serve(listener: tokio::net::TcpListener, metrics: Metrics) {
-    let _ = (listener, metrics);
+/// The longest request head the endpoint reads, and the longest it waits for one.
+const REQUEST_MAX: usize = 4096;
+const REQUEST_WAIT: Duration = Duration::from_secs(5);
+
+/// Serve [`Metrics::render`] on `listener` until the task is dropped: `GET /metrics` answers, anything else is refused. Every
+/// connection is read once, answered once and closed.
+pub async fn serve(listener: TcpListener, metrics: Metrics) {
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            // a failed accept (out of file descriptors, a reset) must not end the endpoint, nor spin
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        let metrics = metrics.clone();
+        tokio::spawn(async move {
+            let _ = timeout(REQUEST_WAIT, answer(stream, &metrics)).await;
+        });
+    }
+}
+
+async fn answer(mut stream: TcpStream, metrics: &Metrics) {
+    let mut head = Vec::new();
+    let mut chunk = [0u8; 512];
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        if head.len() >= REQUEST_MAX {
+            return;
+        }
+        match stream.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => head.extend_from_slice(&chunk[..n]),
+        }
+    }
+    let reply = reply_to(&head, metrics);
+    let _ = stream.write_all(reply.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+fn reply_to(head: &[u8], metrics: &Metrics) -> String {
+    let first = head
+        .split(|b| *b == b'\n')
+        .next()
+        .map(|l| String::from_utf8_lossy(l).trim_end().to_owned())
+        .unwrap_or_default();
+    let mut parts = first.split(' ');
+    let (method, path, version) = (parts.next(), parts.next(), parts.next());
+    let status = match (method, path, version, parts.next()) {
+        (Some(m), Some(p), Some(v), None) if v.starts_with("HTTP/1.") && !m.is_empty() => {
+            if m != "GET" {
+                "405 Method Not Allowed"
+            } else if p != "/metrics" {
+                "404 Not Found"
+            } else {
+                let body = metrics.render();
+                return format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        }
+        _ => "400 Bad Request",
+    };
+    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 }
 
 /// The address of the endpoint from the settings, or why it cannot be used: an IP and a port, no wildcard, no port 0.
 pub fn parse_listen(text: &str) -> Result<SocketAddr, String> {
-    text.parse().map_err(|_| String::new())
+    let address: SocketAddr = text
+        .parse()
+        .map_err(|_| "use an IP address and a port, like 127.0.0.1:9464".to_owned())?;
+    if address.ip().is_unspecified() {
+        return Err(
+            "a wildcard address is refused: name the interface the scraper reaches".to_owned(),
+        );
+    }
+    if address.port() == 0 {
+        return Err("port 0 is refused: the scraper needs a fixed port".to_owned());
+    }
+    Ok(address)
 }
 
 #[cfg(test)]

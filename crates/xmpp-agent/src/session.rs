@@ -27,7 +27,7 @@ use crate::format::{
     rejection_text, status_text, tool_line, turn_messages,
 };
 use crate::log::{ERROR_MAX_CHARS, Log, LogEvent};
-use crate::metrics::Scope;
+use crate::metrics::{Dropped, Scope};
 use crate::rooms::{RateLimiter, TurnCap, addressed, is_agent_jid};
 
 /// The approvals context: there is one conversation, so one context.
@@ -284,6 +284,10 @@ impl<C: Chat, L: Log> Session<C, L> {
     }
 
     async fn on_chat(&mut self, event: Event) {
+        if self.room.is_none() {
+            // in room mode the process counts a reconnect once, not once per room
+            self.metrics.event(&event);
+        }
         match event {
             // A correction (XEP-0308) is an edit; edits are out of scope.
             Event::Chat {
@@ -315,6 +319,7 @@ impl<C: Chat, L: Log> Session<C, L> {
         let sender = bare(from);
         let may_talk = self.settings.allowed.contains(&sender);
         if !may_talk && !self.settings.approvers.contains(&sender) {
+            self.metrics.dropped(Dropped::SenderNotAllowed);
             self.log.record(&LogEvent::IgnoredSender { from: sender });
             return;
         }
@@ -341,6 +346,7 @@ impl<C: Chat, L: Log> Session<C, L> {
             return;
         }
         let Some(real) = real_jid else {
+            self.metrics.dropped(Dropped::SenderNotAllowed);
             self.log.record(&LogEvent::IgnoredSender {
                 from: format!("{room}/{nick}"),
             });
@@ -349,6 +355,7 @@ impl<C: Chat, L: Log> Session<C, L> {
         let sender = bare(&real);
         let may_talk = self.settings.allowed.contains(&sender);
         if !may_talk && !self.settings.approvers.contains(&sender) {
+            self.metrics.dropped(Dropped::SenderNotAllowed);
             self.log.record(&LogEvent::IgnoredSender { from: sender });
             return;
         }
@@ -368,19 +375,24 @@ impl<C: Chat, L: Log> Session<C, L> {
             addressed(body, nick, &names, &TERMINAL_COMMANDS)
         };
         let Some(text) = text else {
+            self.metrics.dropped(Dropped::NotAddressed);
             return;
         };
         let now = self.clock.elapsed().as_secs_f64();
         // The cap is asked first and counted last: a message the cap refuses must not use a token of the rate limit, and a message the
         // limit refuses must not count as an agent turn.
-        let admitted = self.room.as_mut().is_some_and(|state| {
-            let admitted = state.cap.would_admit(from_agent) && state.limiter.allow(now);
-            if admitted {
-                state.cap.admit(from_agent);
+        let refused = self.room.as_mut().and_then(|state| {
+            if !state.cap.would_admit(from_agent) {
+                return Some(Dropped::TurnCap);
             }
-            admitted
+            if !state.limiter.allow(now) {
+                return Some(Dropped::RateLimit);
+            }
+            state.cap.admit(from_agent);
+            None
         });
-        if !admitted {
+        if let Some(why) = refused {
+            self.metrics.dropped(why);
             self.log.record(&LogEvent::Error {
                 what: "room limit: a message was dropped".to_owned(),
             });
@@ -396,6 +408,7 @@ impl<C: Chat, L: Log> Session<C, L> {
         match reply.kind {
             ReplyKind::NotAReply if may_talk => false,
             ReplyKind::NotAReply => {
+                self.metrics.dropped(Dropped::SenderNotAllowed);
                 self.log.record(&LogEvent::IgnoredSender {
                     from: sender.to_owned(),
                 });
@@ -503,9 +516,15 @@ impl<C: Chat, L: Log> Session<C, L> {
             return;
         };
         self.turns.push_back(sender.to_owned());
+        self.metrics.set_busy(true);
         self.typing(sender, "composing").await;
-        if let Err(error) = agent.prompt(text).await {
+        let sent = agent.prompt(text).await;
+        if sent.is_ok() {
+            self.metrics.turn_started();
+        }
+        if let Err(error) = sent {
             self.turns.pop_back();
+            self.metrics.set_busy(!self.turns.is_empty());
             match error {
                 AcpError::Exited => self.agent_gone("the agent has exited".to_owned()).await,
                 other => self.log.record(&LogEvent::Error {
@@ -523,6 +542,7 @@ impl<C: Chat, L: Log> Session<C, L> {
         self.agent_events = None;
         self.turn_text.clear();
         self.turns.clear();
+        self.metrics.set_busy(false);
         self.stopped = false;
         match self.spawn_agent().await {
             Ok(()) => self.say(sender, "New session started.").await,
@@ -567,6 +587,8 @@ impl<C: Chat, L: Log> Session<C, L> {
     }
 
     fn log_decision(&self, decision: &Decision, tool: &str) {
+        self.metrics
+            .approval_decided(decision.behavior, decision.reason);
         self.log.record(&LogEvent::ApprovalDecided {
             request_id: decision.request.request_id.clone(),
             tool: tool.to_owned(),
@@ -595,6 +617,8 @@ impl<C: Chat, L: Log> Session<C, L> {
             }) => self.on_permission(request_id, tool, options).await,
             Some(AgentEvent::Done { stop_reason }) => {
                 let owner = self.turns.pop_front();
+                self.metrics.turn_ended(&stop_reason);
+                self.metrics.set_busy(!self.turns.is_empty());
                 self.stopped = false;
                 let text = std::mem::take(&mut self.turn_text);
                 if let Some(to) = owner {
@@ -650,6 +674,7 @@ impl<C: Chat, L: Log> Session<C, L> {
                 .await;
             return;
         };
+        self.metrics.approval_asked();
         self.log.record(&LogEvent::ApprovalAsked {
             request_id: request.request_id.clone(),
             tool: tool.clone(),
@@ -729,6 +754,8 @@ impl<C: Chat, L: Log> Session<C, L> {
         self.turn_text.clear();
         let owner = self.turns.front().cloned();
         self.turns.clear();
+        self.metrics.set_busy(false);
+        self.metrics.acp_exit();
         self.stopped = false;
         self.log.record(&LogEvent::AgentExited {
             reason: reason.clone(),

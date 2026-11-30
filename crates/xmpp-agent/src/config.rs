@@ -632,6 +632,14 @@ impl Settings {
             ));
         }
 
+        let metrics_listen = match set(&env.metrics_listen).or_else(|| raw.metrics_listen.clone()) {
+            Some(text) => Some(
+                crate::metrics::parse_listen(&text)
+                    .map_err(|reason| invalid("metrics_listen", &reason))?,
+            ),
+            None => None,
+        };
+
         Ok(Self {
             jid,
             password: Secret::new(password),
@@ -668,7 +676,7 @@ impl Settings {
             room_nick,
             room_rate_limit,
             agent_turn_cap,
-            metrics_listen: None,
+            metrics_listen,
         })
     }
 

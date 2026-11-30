@@ -10,6 +10,7 @@ use xmpp_agent::chat::{Chat, RoomChat};
 use xmpp_agent::config::{ChatMode, Env, Settings};
 use xmpp_agent::discovery::Discovery;
 use xmpp_agent::log::{FileLog, Log, LogEvent, NoLog};
+use xmpp_agent::metrics::{Metrics, Scope};
 use xmpp_agent::rooms::{Delivery, Route, deliver, route_event};
 use xmpp_agent::session::{Session, SessionError};
 use xmpp_agent_directory::{Live, write_snapshot};
@@ -109,8 +110,9 @@ async fn serve<C: Chat, L: Log>(
     chat: C,
     log: L,
     mut events: mpsc::Receiver<Event>,
+    metrics: Scope,
 ) -> Result<(), String> {
-    let mut session = Session::new(settings, chat, log);
+    let mut session = Session::new(settings, chat, log).with_metrics(metrics);
     session.start().await.map_err(|e| e.to_string())?;
     let outcome = tokio::select! {
         outcome = session.run(&mut events) => outcome.map_err(|e| e.to_string()),
@@ -174,7 +176,8 @@ impl Log for SharedLog {
 
 /// An event the router could not hand to a room's loop is dropped, never waited for: one room that is behind must not hold up the
 /// others or the shutdown signal. The drop goes to the operational log.
-fn drop_note(log: &std::sync::Arc<dyn Log>, room: &str, delivery: Delivery) {
+fn drop_note(log: &std::sync::Arc<dyn Log>, metrics: &Scope, room: &str, delivery: Delivery) {
+    metrics.delivery(delivery);
     let what = match delivery {
         Delivery::Sent => return,
         Delivery::Full => format!("room {room}: the loop is behind, an event was dropped"),
@@ -185,7 +188,7 @@ fn drop_note(log: &std::sync::Arc<dyn Log>, room: &str, delivery: Delivery) {
 
 /// Room mode: join every room, run one loop and one agent per room, and give each loop the events of its room. A change of the
 /// connection reaches every loop; a direct message reaches none. Ends when a loop ends, the connection ends for good or a signal comes.
-async fn run_rooms(settings: Settings) -> Result<(), String> {
+async fn run_rooms(settings: Settings, metrics: Metrics) -> Result<(), String> {
     let config = XmppConfig {
         jid: settings.jid.clone(),
         password: settings.password.expose().to_owned(),
@@ -211,7 +214,7 @@ async fn run_rooms(settings: Settings) -> Result<(), String> {
         Some(path) => std::sync::Arc::new(FileLog::new(&path)),
         None => std::sync::Arc::new(NoLog),
     };
-    let mut inboxes: Vec<(String, mpsc::Sender<Event>)> = Vec::new();
+    let mut inboxes: Vec<(String, mpsc::Sender<Event>, Scope)> = Vec::new();
     let mut loops = tokio::task::JoinSet::new();
     let mut started: Result<(), String> = Ok(());
     for room in &settings.join_rooms {
@@ -224,13 +227,14 @@ async fn run_rooms(settings: Settings) -> Result<(), String> {
             RoomChat::new(client.clone()),
             SharedLog(log.clone()),
             room,
-        );
+        )
+        .with_metrics(metrics.scope(Some(room)));
         if let Err(error) = session.start().await {
             started = Err(format!("{room}: {error}"));
             break;
         }
         let (tx, mut rx) = mpsc::channel(64);
-        inboxes.push((room.clone(), tx));
+        inboxes.push((room.clone(), tx, metrics.scope(Some(room))));
         loops.spawn(async move {
             let outcome = session.run(&mut rx).await;
             session.shutdown().await;
@@ -242,15 +246,16 @@ async fn run_rooms(settings: Settings) -> Result<(), String> {
         tokio::select! {
             event = events.recv() => {
                 let Some(event) = event else { break };
+                metrics.event(&event);
                 match route_event(&event, &settings.join_rooms) {
                     Route::Room(room) => {
-                        if let Some((name, inbox)) = inboxes.iter().find(|(name, _)| name == room) {
-                            drop_note(&log, name, deliver(inbox, event));
+                        if let Some((name, inbox, scope)) = inboxes.iter().find(|(name, _, _)| name == room) {
+                            drop_note(&log, scope, name, deliver(inbox, event));
                         }
                     }
                     Route::All => {
-                        for (name, inbox) in &inboxes {
-                            drop_note(&log, name, deliver(inbox, event.clone()));
+                        for (name, inbox, scope) in &inboxes {
+                            drop_note(&log, scope, name, deliver(inbox, event.clone()));
                         }
                     }
                     Route::Drop => {}
@@ -279,9 +284,28 @@ async fn run_rooms(settings: Settings) -> Result<(), String> {
     outcome
 }
 
+/// Bind the metrics endpoint when the settings ask for one, and serve it for the life of the process. A bind that fails ends the
+/// start: an agent that was meant to be watched must not run unwatched.
+async fn start_metrics(settings: &Settings) -> Result<Metrics, String> {
+    let rooms = if settings.chat == ChatMode::Rooms {
+        settings.join_rooms.clone()
+    } else {
+        Vec::new()
+    };
+    let metrics = Metrics::new(&rooms);
+    if let Some(address) = settings.metrics_listen {
+        let listener = tokio::net::TcpListener::bind(address)
+            .await
+            .map_err(|e| format!("cannot listen for metrics on {address}: {}", e.kind()))?;
+        tokio::spawn(xmpp_agent::metrics::serve(listener, metrics.clone()));
+    }
+    Ok(metrics)
+}
+
 async fn run(settings: Settings) -> Result<(), String> {
+    let metrics = start_metrics(&settings).await?;
     if settings.chat == ChatMode::Rooms {
-        return run_rooms(settings).await;
+        return run_rooms(settings, metrics).await;
     }
     let server = settings.server.clone();
     let config = XmppConfig {
@@ -297,8 +321,17 @@ async fn run(settings: Settings) -> Result<(), String> {
         None => events,
     };
     let outcome = match settings.log_path.clone() {
-        Some(path) => serve(settings, client.clone(), FileLog::new(&path), events).await,
-        None => serve(settings, client.clone(), NoLog, events).await,
+        Some(path) => {
+            serve(
+                settings,
+                client.clone(),
+                FileLog::new(&path),
+                events,
+                metrics.scope(None),
+            )
+            .await
+        }
+        None => serve(settings, client.clone(), NoLog, events, metrics.scope(None)).await,
     };
     client.disconnect().await;
     outcome
