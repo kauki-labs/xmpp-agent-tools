@@ -7,12 +7,16 @@
     rust-overlay.url = "github:oxalica/rust-overlay";
     crane.url = "github:ipetkov/crane";
     treefmt-nix.url = "github:numtide/treefmt-nix";
+    # Used by the template check only: no output of this flake needs it.
+    # nix-darwin must be on the branch of the nixpkgs release it is used with (it refuses a mismatch).
+    nix-darwin.url = "github:nix-darwin/nix-darwin/nix-darwin-26.11";
     # Used by the checks only: no output of this flake needs it, and a consumer's own home-manager is not touched.
     home-manager.url = "github:nix-community/home-manager";
 
     flake-parts.inputs.nixpkgs-lib.follows = "nixpkgs";
     rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
     treefmt-nix.inputs.nixpkgs.follows = "nixpkgs";
+    nix-darwin.inputs.nixpkgs.follows = "nixpkgs";
     home-manager.inputs.nixpkgs.follows = "nixpkgs";
   };
 
@@ -50,6 +54,11 @@
         import ./nix/agent-darwin-module.nix { inherit (inputs) self; }
       );
 
+      # `nix flake init -t github:kauki-labs/xmpp-agent-tools`: a host on NixOS and on macOS that runs the agent, with placeholder values.
+      flake.templates.default = {
+        path = ./templates/default;
+        description = "A host that runs xmpp-agent, on NixOS and on macOS (nix-darwin)";
+      };
       # The home-manager module of the agent: one agent for one user, a systemd user unit on Linux and a launchd agent on macOS.
       flake.homeManagerModules.xmpp-agent = withKey "xmpp-agent-tools/homeManagerModules.xmpp-agent" (
         import ./nix/agent-home-manager-module.nix { inherit (inputs) self; }
@@ -140,6 +149,11 @@
               package = xat.agentPackage;
               module = inputs.self.darwinModules.xmpp-agent or null;
               defaultModule = inputs.self.darwinModules.default or null;
+            }
+            // import ./nix/template-check.nix {
+              inherit inputs pkgs;
+              package = xat.agentPackage;
+              template = inputs.self.templates.default or null;
             }
             // import ./nix/home-manager-check.nix {
               inherit inputs pkgs;
