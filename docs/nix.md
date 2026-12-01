@@ -167,5 +167,7 @@ A `null` option is left out of the file, so the agent's own default applies. The
 The rights service has its own module, `nixosModules.xmpp-agent-rights`. A microVM or container wrapper, and a module that creates the
 XMPP account, are out of scope: create the account with `xmpp-agent-provision` and put the password in the file yourself.
 
+For a Mac that runs the agent all the time (launchd, no sleep), see [mac-builder.md](mac-builder.md).
+
 The darwin module is checked by evaluation against a stand-in for nix-darwin's `launchd.user.agents` option; it has not been run on a Mac
 by CI.
