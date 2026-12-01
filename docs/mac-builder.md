@@ -1,8 +1,8 @@
 # Run the agent on a Mac builder host
 
 The agent runs as a launchd user agent from `darwinModules.xmpp-agent`. launchd starts it at login and restarts it when it
-ends (`RunAtLoad`, `KeepAlive`), so it survives a restart of the Mac. The example below also stops the host sleeping and
-restarts it after a power cut. The values are placeholders (`example.org`, `user`): replace them. The file is
+ends (`RunAtLoad`, `KeepAlive`). After a restart of the Mac it runs again once its user is logged in (see Login). The example below also stops the host sleeping and
+restarts it after a power cut or a freeze. The values are placeholders (`example.org`, `user`): replace them. The file is
 `examples/mac-builder.nix`; the flake check `mac-builder-example` fails when this page and that file differ.
 
 ```nix
@@ -36,8 +36,9 @@ restarts it after a power cut. The values are placeholders (`example.org`, `user
 
 ## Apply it
 
-1. Create the password file as the user that runs the agent: `install -m 0400 /dev/null ~/.config/xmpp-agent/password`, then
-   write the password into it with your editor. Do not put the password in the Nix configuration.
+1. Create the password file as the user that runs the agent: `install -d -m 0700 ~/.config/xmpp-agent`, then
+   `install -m 0600 /dev/null ~/.config/xmpp-agent/password`, write the password into it with your editor, then
+   `chmod 0400 ~/.config/xmpp-agent/password`. Do not put the password in the Nix configuration.
 2. Create the directories the example names: the `cwd`, and the folder of `logPath` and `outputPath`.
 3. Add the module to your nix-darwin flake, next to the agent module:
    `modules = [ xmpp-agent-tools.darwinModules.default ./mac-builder.nix ];`
@@ -53,10 +54,11 @@ work with FileVault: on such a host the disk must be unlocked at the keyboard af
 
 ## What was verified
 
-- The example evaluates against `darwinModules.default` and nix-darwin on `aarch64-darwin`, and its derivation path builds
-  (flake check `mac-builder-example`). The check asserts that sleep is off, the agent starts at load and restarts, the plist
+- The example evaluates against `darwinModules.default` and nix-darwin on `aarch64-darwin`, and evaluates to a derivation path
+  (flake check `mac-builder-example`; the toplevel is not built). The check asserts that sleep is off, the agent starts at load and restarts, the plist
   holds no password, and this page contains the example verbatim.
-- The `xmpp-agent` binary accepts the file the module renders (the template check).
+- The template check runs `xmpp-agent --check-config` on the file the darwin module renders, with a placeholder password in the
+  environment. It does not run it on the `password_file` path alone.
 
 ## What was not verified
 
