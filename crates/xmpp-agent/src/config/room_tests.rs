@@ -178,6 +178,36 @@ fn a_nick_of_64_characters_should_pass_and_65_should_not() {
     invalid(load(&bad, &Env::default()), "room_nick");
 }
 
+/// The file of `rooms_file` or `MINIMAL` with another JID, and no `room_nick`.
+fn with_jid(file: &str, jid: &str) -> String {
+    file.replace("agent@chat.example.org", jid)
+}
+
+// With no `room_nick`, the nick is the local part of the JID. A local part that is not a usable nick (here a `+`, or 65
+// characters) is refused in rooms mode and costs nothing in DM mode, where no nick is used (#105).
+#[rstest]
+#[case::plus("a+b@chat.example.org".to_owned())]
+#[case::too_long(format!("{}@chat.example.org", "n".repeat(65)))]
+fn rooms_mode_should_refuse_a_jid_local_part_that_is_not_a_nick(#[case] jid: String) {
+    let file = with_jid(&rooms_file(""), &jid);
+    invalid(load(&file, &Env::default()), "room_nick");
+}
+
+#[rstest]
+#[case::plus("a+b@chat.example.org".to_owned())]
+#[case::too_long(format!("{}@chat.example.org", "n".repeat(65)))]
+fn dm_mode_should_not_need_a_nick(#[case] jid: String) {
+    let file = with_jid(MINIMAL, &jid);
+    let s = load(&file, &Env::default()).unwrap();
+    assert_eq!(s.chat, ChatMode::Dm);
+}
+
+#[test]
+fn rooms_mode_should_use_a_usable_local_part_as_the_nick() {
+    let file = with_jid(&rooms_file(""), "helper-1@chat.example.org");
+    assert_eq!(load(&file, &Env::default()).unwrap().room_nick, "helper-1");
+}
+
 #[rstest]
 #[case("room_rate_limit", 0)]
 #[case("room_rate_limit", -1)]
