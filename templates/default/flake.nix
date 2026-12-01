@@ -2,9 +2,9 @@
   description = "A host that runs xmpp-agent, on NixOS and on macOS (nix-darwin)";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # nixpkgs and nix-darwin must be on the same release: nix-darwin refuses a mismatch. Move both together.
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     xmpp-agent-tools.url = "github:kauki-labs/xmpp-agent-tools";
-    # nix-darwin must be on the branch of the nixpkgs release it is used with (it refuses a mismatch).
     nix-darwin.url = "github:nix-darwin/nix-darwin/nix-darwin-26.11";
     nix-darwin.inputs.nixpkgs.follows = "nixpkgs";
   };
@@ -45,6 +45,7 @@
 
       # macOS: a launchd user agent that runs as the logged-in user.
       darwinConfigurations.example = nix-darwin.lib.darwinSystem {
+        # Use "x86_64-darwin" on an Intel Mac.
         system = "aarch64-darwin";
         modules = [
           xmpp-agent-tools.darwinModules.default

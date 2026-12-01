@@ -40,7 +40,7 @@ option: it is a path outside the store, and the file holds the path, never the s
 
 To start from a working host, run `nix flake init -t github:kauki-labs/xmpp-agent-tools` in an empty directory, then replace the
 `example.org` values, the password file paths and (on NixOS) the boot and file system placeholders. The flake's own checks evaluate the
-template, so it follows the modules. nix-darwin must be on the branch of your nixpkgs release (`nix-darwin-26.11` for nixpkgs 26.11).
+template, so it follows the modules. nixpkgs and nix-darwin must be on the same release (the template uses `nixos-26.11` and `nix-darwin-26.11`): move both together. The macOS host is `aarch64-darwin`; change `system` on an Intel Mac.
 
 ## Secrets
 
