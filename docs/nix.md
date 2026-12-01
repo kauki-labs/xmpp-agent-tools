@@ -11,6 +11,7 @@ and share one option set (`nix/agent-options.nix`), so they cannot drift.
 | `nixosModules.default`, `darwinModules.default` | One import for a host: the agent and the rights service on NixOS, the agent on macOS. The modules below stay exported one by one. |
 | `nixosModules.xmpp-agent` | A hardened systemd unit. The password is a systemd credential. |
 | `darwinModules.xmpp-agent` | A launchd user agent. The plist holds paths only. |
+| `homeManagerModules.xmpp-agent` | One agent for one user: a systemd user unit on Linux, a launchd agent on macOS. Same options, same `agent.toml`. |
 | `lib.mkAgentConfig`, `lib.agentOptions` | The module's options and its `agent.toml`, as functions, for a consumer that builds its own unit. |
 
 With the overlay (`nixpkgs.overlays = [ inputs.xmpp-agent-tools.overlays.default ];`) you can write
@@ -24,6 +25,11 @@ them, because they are built from this flake's `nixpkgs`. To build everything fr
 a message that names the platform.
 
 The packages build for `x86_64-linux`, `aarch64-linux`, `x86_64-darwin` and `aarch64-darwin`.
+
+The home-manager module needs no root and no system module: `imports = [ inputs.xmpp-agent-tools.homeManagerModules.xmpp-agent ];`, then
+`services.xmpp-agent = { enable = true; jid = ...; passwordFile = "/home/user/.config/xmpp-agent/password"; cwd = ...; };`. It takes
+the options below, so `passwordFile` is a path you create out of band, as with the system modules. `outputPath` sends the process's
+output to a file on both platforms. home-manager is an input of this flake for the checks only; the module needs your own.
 
 To run the agent from your own unit (a container, a microVM, another init system), use the library. `lib.agentOptions pkgs` is the
 option set the modules use. `lib.mkAgentConfig { inherit pkgs; passwordPath = "/run/secrets/agent-password"; config = { jid = ...; cwd = ...; }; }`

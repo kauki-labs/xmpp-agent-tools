@@ -200,6 +200,14 @@ in
     };
 
   # The agent.toml as a file. The modules and `lib.mkAgentConfig` both call this, so a consumer's own service gets the same file.
+  # The option of the per-user modules (darwin, home-manager), declared once so their wording cannot drift. The NixOS unit logs to the journal.
+  outputPath = lib.mkOption {
+    type = lib.types.nullOr lib.types.str;
+    default = null;
+    example = "/home/user/.local/state/xmpp-agent/agent.out";
+    description = "File for the process's standard output and error (start-up errors, panics). Discarded or left to the service manager when null. The agent's own log is `logPath`.";
+  };
+
   file = pkgs: settings: (pkgs.formats.toml { }).generate "agent.toml" settings;
 
   # Refusals at evaluation time: a secret in the store, a relative path.
