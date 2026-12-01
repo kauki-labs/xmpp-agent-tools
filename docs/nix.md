@@ -8,6 +8,7 @@ and share one option set (`nix/agent-options.nix`), so they cannot drift.
 | `packages.<system>.xmpp-agent` | The `xmpp-agent` binary. `nix run .#xmpp-agent -- --config agent.toml`. |
 | `packages.<system>.xmpp-agent-provision` | The `xmpp-agent-provision` binary (creates bot accounts). |
 | `overlays.default` | Adds `pkgs.xmpp-agent`, `pkgs.xmpp-agent-provision` and `pkgs.xmpp-agent-rights` to your `pkgs`, built for its platform. |
+| `nixosModules.default`, `darwinModules.default` | One import for a host: the agent and the rights service on NixOS, the agent on macOS. The modules below stay exported one by one. |
 | `nixosModules.xmpp-agent` | A hardened systemd unit. The password is a systemd credential. |
 | `darwinModules.xmpp-agent` | A launchd user agent. The plist holds paths only. |
 
@@ -16,7 +17,12 @@ With the overlay (`nixpkgs.overlays = [ inputs.xmpp-agent-tools.overlays.default
 `pkgs.xmpp-agent` (or `pkgs.xmpp-agent-rights`) as the `package` default when your `pkgs` has it, and this flake's own package
 otherwise, so the overlay is optional.
 
-Both packages build for `x86_64-linux`, `aarch64-linux`, `x86_64-darwin` and `aarch64-darwin`.
+The overlay packages are built from this flake's pinned `nixpkgs`, not from yours: your overlays and your `nixpkgs` version do not change
+them, because they are built from this flake's `nixpkgs`. To build everything from one `nixpkgs`, make the input follow it:
+`inputs.xmpp-agent-tools.inputs.nixpkgs.follows = "nixpkgs";`. On a platform outside the four below, using an overlay package fails with
+a message that names the platform.
+
+The packages build for `x86_64-linux`, `aarch64-linux`, `x86_64-darwin` and `aarch64-darwin`.
 
 ## Secrets
 
