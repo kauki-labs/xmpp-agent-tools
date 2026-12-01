@@ -7,10 +7,13 @@
     rust-overlay.url = "github:oxalica/rust-overlay";
     crane.url = "github:ipetkov/crane";
     treefmt-nix.url = "github:numtide/treefmt-nix";
+    # Used by the checks only: no output of this flake needs it, and a consumer's own home-manager is not touched.
+    home-manager.url = "github:nix-community/home-manager";
 
     flake-parts.inputs.nixpkgs-lib.follows = "nixpkgs";
     rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
     treefmt-nix.inputs.nixpkgs.follows = "nixpkgs";
+    home-manager.inputs.nixpkgs.follows = "nixpkgs";
   };
 
   outputs =
@@ -132,6 +135,11 @@
               package = xat.agentPackage;
               module = inputs.self.darwinModules.xmpp-agent or null;
               defaultModule = inputs.self.darwinModules.default or null;
+            }
+            // import ./nix/home-manager-check.nix {
+              inherit inputs pkgs;
+              package = xat.agentPackage;
+              module = inputs.self.homeManagerModules.xmpp-agent or null;
             }
             // import ./nix/lib-check.nix {
               inherit inputs pkgs;
