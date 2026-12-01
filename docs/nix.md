@@ -28,7 +28,8 @@ The packages build for `x86_64-linux`, `aarch64-linux`, `x86_64-darwin` and `aar
 To run the agent from your own unit (a container, a microVM, another init system), use the library. `lib.agentOptions pkgs` is the
 option set the modules use. `lib.mkAgentConfig { inherit pkgs; passwordPath = "/run/secrets/agent-password"; config = { jid = ...; cwd = ...; }; }`
 checks the values against those options and the modules' assertions, and returns the `agent.toml` store file. The file is
-the one the NixOS and darwin modules write for the same values. `passwordPath` is a path outside the store; the file holds the path, never the secret.
+the one the NixOS and darwin modules write for the same values and the same password path. `passwordPath` takes the place of the `passwordFile`
+option: it is a path outside the store, and the file holds the path, never the secret.
 
 ## Secrets
 

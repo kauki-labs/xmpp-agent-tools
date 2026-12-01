@@ -22,19 +22,19 @@ let
   passwordPath = "/run/credentials/xmpp-agent.service/password";
   values = {
     jid = "agent@chat.example.org";
-    passwordFile = "/run/secrets/agent-password";
     cwd = "/var/lib/xmpp-agent/work";
     allowed = [ "alice@chat.example.org" ];
     approvers = [ "alice@chat.example.org" ];
     logPath = "/var/log/xmpp-agent/agent.log";
     signing.windowSecs = 120;
   };
-  render =
-    config:
+  renderAt =
+    passwordPath: config:
     api.mkAgentConfig {
       pkgs = linux;
       inherit passwordPath config;
     };
+  render = renderAt passwordPath;
   libFile = render values;
 
   nixos = inputs.nixpkgs.lib.nixosSystem {
@@ -45,6 +45,8 @@ let
         services.xmpp-agent = {
           enable = true;
           package = linux.writeShellScriptBin "xmpp-agent" "";
+          # The module reads this file; the unit hands it to the agent at `passwordPath`.
+          passwordFile = "/run/secrets/agent-password";
         }
         // values;
         system.stateVersion = "25.11";
@@ -52,7 +54,10 @@ let
     ];
   };
   execStart = builtins.unsafeDiscardStringContext nixos.config.systemd.services.xmpp-agent.serviceConfig.ExecStart;
-  refused = config: !(builtins.tryEval (builtins.deepSeq (toString (render config)) true)).success;
+  refusedAt =
+    passwordPath: config:
+    !(builtins.tryEval (builtins.deepSeq (toString (renderAt passwordPath config)) true)).success;
+  refused = refusedAt passwordPath;
 in
 {
   # The NixOS unit starts the agent with the very file the lib renders from the same values.
@@ -64,12 +69,21 @@ in
 
   # The lib refuses what the modules refuse: a password file in the store or a relative path.
   lib-config-refuses =
+    # The control: the same values render, so a refusal below comes from the value and not from a typo in the check.
+    assert lib.assertMsg (!refused values) "lib.mkAgentConfig must accept the control values";
+    assert lib.assertMsg (refusedAt "${linux.hello}/share/password" values)
+      "lib.mkAgentConfig must refuse a password path in the Nix store";
+    assert lib.assertMsg (refusedAt "relative/password" values)
+      "lib.mkAgentConfig must refuse a relative password path";
     assert lib.assertMsg (refused (
-      values // { passwordFile = "${linux.hello}/share/password"; }
-    )) "lib.mkAgentConfig must refuse a password file in the Nix store";
+      values // { passwordFile = "/run/secrets/other"; }
+    )) "lib.mkAgentConfig must refuse passwordFile in config: the path is passwordPath";
     assert lib.assertMsg (refused (
-      values // { passwordFile = "relative/password"; }
-    )) "lib.mkAgentConfig must refuse a relative password file";
+      values // { serverPort = 70000; }
+    )) "lib.mkAgentConfig must refuse a port above 65535";
+    assert lib.assertMsg (refused (
+      values // { jidd = "x"; }
+    )) "lib.mkAgentConfig must refuse an unknown key";
     assert lib.assertMsg (refused (
       values // { signing.windowSecs = 0; }
     )) "lib.mkAgentConfig must refuse signing.windowSecs 0";
