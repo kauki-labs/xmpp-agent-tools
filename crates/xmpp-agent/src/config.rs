@@ -8,6 +8,8 @@ use std::time::Duration;
 use serde::Deserialize;
 use xmpp_agent_acp::SpawnConfig;
 
+use crate::rooms::is_agent_jid;
+
 /// Default time an approval waits for an answer, in seconds.
 pub const DEFAULT_APPROVAL_TIMEOUT_SECS: u64 = 600;
 
@@ -507,17 +509,36 @@ fn signing(
         &env.require_signed_prompts,
         file.and_then(|f| f.require_signed_prompts),
     )?;
-    if require_approvals && !approvers.iter().any(|jid| keys.contains_key(jid)) {
-        return Err(invalid(
-            "signing.require_signed_approvals",
-            "needs a key for at least one approver",
-        ));
+    // A requirement locks out whoever has no key, and the lockout would show only at run time. So every approver, and every human in
+    // `allowed`, needs a key. An agent account (`bot-*`, `sbx-*`) cannot sign and is not asked for one.
+    let missing = |who: &mut dyn Iterator<Item = &String>| {
+        who.filter(|jid| !keys.contains_key(*jid))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    if require_approvals {
+        let lacking = missing(&mut approvers.iter());
+        if !lacking.is_empty() {
+            return Err(invalid(
+                "signing.require_signed_approvals",
+                &format!(
+                    "needs a key for every approver, missing: {}",
+                    lacking.join(", ")
+                ),
+            ));
+        }
     }
-    if require_prompts && !allowed.iter().any(|jid| keys.contains_key(jid)) {
-        return Err(invalid(
-            "signing.require_signed_prompts",
-            "needs a key for at least one JID in allowed",
-        ));
+    if require_prompts {
+        let lacking = missing(&mut allowed.iter().filter(|jid| !is_agent_jid(jid)));
+        if !lacking.is_empty() {
+            return Err(invalid(
+                "signing.require_signed_prompts",
+                &format!(
+                    "needs a key for every human in allowed, missing: {}",
+                    lacking.join(", ")
+                ),
+            ));
+        }
     }
     Ok(SigningSettings {
         keys,
