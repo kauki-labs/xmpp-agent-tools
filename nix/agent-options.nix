@@ -139,6 +139,18 @@ in
       description = "The directory document the agent's directory tools read: a JSON file path or an https URL.";
     };
 
+    xmppProxy = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "127.0.0.1:3128";
+      description = ''
+        An HTTP CONNECT proxy the XMPP connection goes through, `HOST:PORT` or `http://HOST:PORT`, for a host with no network of its own
+        (a sandy guest reaches the world through a relay on `127.0.0.1:3128`). Needs `serverHost`: no SRV lookup runs through a proxy.
+        No user name or password: a value with one is refused. TLS and the certificate check still run end to end with the server.
+        A direct connection when null.
+      '';
+    };
+
     metricsListen = mkOption {
       type = types.nullOr types.str;
       default = null;
@@ -182,6 +194,7 @@ in
       chat = cfg.chat;
       join_rooms = cfg.joinRooms;
       metrics_listen = cfg.metricsListen;
+      xmpp_proxy = cfg.xmppProxy;
       inherit signing;
       directory = set { document = cfg.directory.document; };
     };
@@ -195,6 +208,49 @@ in
       assertion =
         lib.hasPrefix "/" cfg.passwordFile && !(lib.hasPrefix builtins.storeDir cfg.passwordFile);
       message = "xmpp-agent: passwordFile must be an absolute path outside the Nix store (a password file in the store is world-readable).";
+    }
+    {
+      # what the agent accepts at load; the message never repeats the value, which may hold a password
+      assertion =
+        cfg.xmppProxy == null
+        || (
+          let
+            rest = lib.removePrefix "http://" cfg.xmppProxy;
+            parts = lib.splitString ":" rest;
+            port = lib.last parts;
+            host = lib.concatStringsSep ":" (lib.init parts);
+          in
+          !(lib.hasInfix "://" rest)
+          && !(builtins.any (
+            c:
+            builtins.elem c [
+              "@"
+              "/"
+              "?"
+              "#"
+              " "
+              "\t"
+              "\n"
+              "\r"
+            ]
+          ) (lib.stringToCharacters rest))
+          && builtins.length parts >= 2
+          && host != ""
+          && (
+            if lib.hasPrefix "[" host then
+              lib.hasSuffix "]" host && builtins.stringLength host > 2
+            else
+              !(lib.hasInfix ":" host)
+          )
+          && builtins.match "[1-9][0-9]*" port != null
+          && builtins.stringLength port <= 5
+          && lib.toInt port <= 65535
+        );
+      message = "xmpp-agent: xmppProxy is HOST:PORT or http://HOST:PORT, with no user name, password, path or other scheme.";
+    }
+    {
+      assertion = cfg.xmppProxy == null || cfg.serverHost != null;
+      message = "xmpp-agent: xmppProxy needs serverHost (no SRV lookup runs through a proxy).";
     }
   ];
 }
