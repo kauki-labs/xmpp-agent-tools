@@ -150,6 +150,11 @@
               module = inputs.self.darwinModules.xmpp-agent or null;
               defaultModule = inputs.self.darwinModules.default or null;
             }
+            // import ./nix/outputs-shape-check.nix {
+              inherit pkgs;
+              # `self.outputs` is what the flake's `outputs` function returned: no source information, no revisions.
+              outputs = inputs.self.outputs;
+            }
             // import ./nix/template-check.nix {
               inherit inputs pkgs;
               package = xat.agentPackage;

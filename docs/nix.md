@@ -1,19 +1,29 @@
 # Run xmpp-agent from a Nix flake
 
-The flake exports the binaries and two modules, one for NixOS and one for nix-darwin. Both render `agent.toml` from typed options
-and share one option set (`nix/agent-options.nix`), so they cannot drift.
+The flake exports the binaries, the modules for NixOS, nix-darwin and home-manager, an overlay, a library and a template. The modules
+render `agent.toml` from typed options and share one option set (`nix/agent-options.nix`), so they cannot drift.
 
-| Output | What |
-| --- | --- |
-| `packages.<system>.xmpp-agent` | The `xmpp-agent` binary. `nix run .#xmpp-agent -- --config agent.toml`. |
-| `packages.<system>.xmpp-agent-provision` | The `xmpp-agent-provision` binary (creates bot accounts). |
-| `overlays.default` | Adds `pkgs.xmpp-agent`, `pkgs.xmpp-agent-provision` and `pkgs.xmpp-agent-rights` to your `pkgs`, built for its platform. |
-| `nixosModules.default`, `darwinModules.default` | One import for a host: the agent and the rights service on NixOS, the agent on macOS. The modules below stay exported one by one. |
-| `nixosModules.xmpp-agent` | A hardened systemd unit. The password is a systemd credential. |
-| `darwinModules.xmpp-agent` | A launchd user agent. The plist holds paths only. |
-| `templates.default` | A starting flake with a NixOS host and a nix-darwin host that run the agent, with placeholder values. |
-| `homeManagerModules.xmpp-agent` | One agent for one user: a systemd user unit on Linux, a launchd agent on macOS. Same options, same `agent.toml`. |
-| `lib.mkAgentConfig`, `lib.agentOptions` | The module's options and its `agent.toml`, as functions, for a consumer that builds its own unit. |
+Every output is in this table. The flake check `outputs-shape` fails when an output is missing from it, or listed and not exported, and
+when a system is missing from a per-system output. `<system>` is `x86_64-linux`, `aarch64-linux`, `x86_64-darwin` or `aarch64-darwin`.
+
+| Output | What | Platforms |
+| --- | --- | --- |
+| `packages.<system>.xmpp-agent` | The `xmpp-agent` binary. `nix run .#xmpp-agent -- --config agent.toml`. | All four systems |
+| `packages.<system>.xmpp-agent-provision` | The `xmpp-agent-provision` binary (creates bot accounts). | All four systems |
+| `packages.<system>.xmpp-agent-rights` | The rights service binary. | All four systems |
+| `packages.<system>.default` | The `xmpp-agent-tools` workspace build. | All four systems |
+| `overlays.default` | Adds `pkgs.xmpp-agent`, `pkgs.xmpp-agent-provision` and `pkgs.xmpp-agent-rights` to your `pkgs`, built for its platform. | Any `pkgs` on the four systems |
+| `nixosModules.default`, `darwinModules.default` | One import for a host: the agent and the rights service on NixOS, the agent on macOS. The modules below stay exported one by one. | NixOS, nix-darwin |
+| `nixosModules.xmpp-agent` | A hardened systemd unit. The password is a systemd credential. | NixOS (Linux) |
+| `nixosModules.xmpp-agent-rights` | The rights service as a systemd unit. | NixOS (Linux) |
+| `darwinModules.xmpp-agent` | A launchd user agent. The plist holds paths only. | nix-darwin (macOS) |
+| `homeManagerModules.xmpp-agent` | One agent for one user: a systemd user unit on Linux, a launchd agent on macOS. Same options, same `agent.toml`. | home-manager on Linux and macOS |
+| `lib.mkAgentConfig`, `lib.agentOptions` | The module's options and its `agent.toml`, as functions, for a consumer that builds its own unit. | Any `pkgs` |
+| `templates.default` | A starting flake with a NixOS host and a nix-darwin host that run the agent, with placeholder values. | NixOS x86_64, nix-darwin aarch64 or x86_64 |
+| `apps.<system>.audit` | `nix run .#audit`: cargo audit against a fresh clone of the RustSec database. | All four systems |
+| `devShells.<system>.default` | The development shell of this repository. | All four systems |
+| `checks.<system>.<name>` | Every check of the flake, built by `nix flake check`. | All four systems |
+| `formatter.<system>` | `nix fmt`, the repository's formatter. | All four systems |
 
 With the overlay (`nixpkgs.overlays = [ inputs.xmpp-agent-tools.overlays.default ];`) you can write
 `environment.systemPackages = [ pkgs.xmpp-agent ];`. Your `nixpkgs` stays yours: the flake does not need to follow it. The modules take
@@ -21,9 +31,8 @@ With the overlay (`nixpkgs.overlays = [ inputs.xmpp-agent-tools.overlays.default
 otherwise, so the overlay is optional.
 
 The overlay packages are built from this flake's pinned `nixpkgs`, not from yours: your overlays and your `nixpkgs` version do not change
-them, because they are built from this flake's `nixpkgs`. To build everything from one `nixpkgs`, make the input follow it:
-`inputs.xmpp-agent-tools.inputs.nixpkgs.follows = "nixpkgs";`. On a platform outside the four below, using an overlay package fails with
-a message that names the platform.
+them. To build everything from one `nixpkgs`, make the input follow it: `inputs.xmpp-agent-tools.inputs.nixpkgs.follows = "nixpkgs";`.
+On a platform outside the four systems above, using an overlay package fails with a message that names the platform.
 
 The packages build for `x86_64-linux`, `aarch64-linux`, `x86_64-darwin` and `aarch64-darwin`.
 
