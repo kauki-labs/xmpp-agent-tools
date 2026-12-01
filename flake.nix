@@ -8,7 +8,8 @@
     crane.url = "github:ipetkov/crane";
     treefmt-nix.url = "github:numtide/treefmt-nix";
     # Used by the template check only: no output of this flake needs it.
-    nix-darwin.url = "github:nix-darwin/nix-darwin";
+    # nix-darwin must be on the branch of the nixpkgs release it is used with (it refuses a mismatch).
+    nix-darwin.url = "github:nix-darwin/nix-darwin/nix-darwin-26.11";
 
     flake-parts.inputs.nixpkgs-lib.follows = "nixpkgs";
     rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
@@ -49,6 +50,12 @@
       flake.darwinModules.xmpp-agent = withKey "xmpp-agent-tools/darwinModules.xmpp-agent" (
         import ./nix/agent-darwin-module.nix { inherit (inputs) self; }
       );
+
+      # `nix flake init -t github:kauki-labs/xmpp-agent-tools`: a host on NixOS and on macOS that runs the agent, with placeholder values.
+      flake.templates.default = {
+        path = ./templates/default;
+        description = "A host that runs xmpp-agent, on NixOS and on macOS (nix-darwin)";
+      };
 
       # The same option set and the same agent.toml as the modules, for a consumer that wires its own service.
       flake.lib = import ./nix/lib.nix { inherit (inputs) self; };

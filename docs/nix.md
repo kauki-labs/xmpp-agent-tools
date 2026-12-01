@@ -11,6 +11,7 @@ and share one option set (`nix/agent-options.nix`), so they cannot drift.
 | `nixosModules.default`, `darwinModules.default` | One import for a host: the agent and the rights service on NixOS, the agent on macOS. The modules below stay exported one by one. |
 | `nixosModules.xmpp-agent` | A hardened systemd unit. The password is a systemd credential. |
 | `darwinModules.xmpp-agent` | A launchd user agent. The plist holds paths only. |
+| `templates.default` | A starting flake with a NixOS host and a nix-darwin host that run the agent, with placeholder values. |
 | `lib.mkAgentConfig`, `lib.agentOptions` | The module's options and its `agent.toml`, as functions, for a consumer that builds its own unit. |
 
 With the overlay (`nixpkgs.overlays = [ inputs.xmpp-agent-tools.overlays.default ];`) you can write
@@ -30,6 +31,10 @@ option set the modules use. `lib.mkAgentConfig { inherit pkgs; passwordPath = "/
 checks the values against those options and the modules' assertions, and returns the `agent.toml` store file. The file is
 the one the NixOS and darwin modules write for the same values and the same password path. `passwordPath` takes the place of the `passwordFile`
 option: it is a path outside the store, and the file holds the path, never the secret.
+
+To start from a working host, run `nix flake init -t github:kauki-labs/xmpp-agent-tools` in an empty directory, then replace the
+`example.org` values, the password file paths and (on NixOS) the boot and file system placeholders. The flake's own checks evaluate the
+template, so it follows the modules. nix-darwin must be on the branch of your nixpkgs release (`nix-darwin-26.11` for nixpkgs 26.11).
 
 ## Secrets
 
