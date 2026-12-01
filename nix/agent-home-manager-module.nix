@@ -18,12 +18,7 @@ let
 in
 {
   options.services.xmpp-agent = shared.options pkgs // {
-    outputPath = mkOption {
-      type = types.nullOr types.str;
-      default = null;
-      example = "/home/user/.local/state/xmpp-agent/agent.out";
-      description = "File for the process's standard output and error (start-up errors, panics). The journal or launchd's default when null. The agent's own log is `logPath`.";
-    };
+    outputPath = shared.outputPath;
 
     settings = mkOption {
       type = types.attrs;
@@ -40,12 +35,11 @@ in
     systemd.user.services.xmpp-agent = lib.mkIf (!isDarwin) {
       Unit = {
         Description = "xmpp-agent, a chat client for a coding agent";
-        Wants = [ "network-online.target" ];
-        After = [ "network-online.target" ];
       };
       Service = {
         ExecStart = "${command} --config ${configFile}";
         WorkingDirectory = cfg.cwd;
+        # A user manager has no network-online.target to order after: a start before the network is up fails and this retries.
         Restart = "on-failure";
         RestartSec = "5s";
         NoNewPrivileges = true;

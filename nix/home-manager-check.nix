@@ -26,13 +26,11 @@ let
     logPath = "${home}/.local/state/xmpp-agent/agent.log";
   };
   # One home-manager configuration per platform. `extra` replaces or adds agent options.
-  homeOn =
-    system: extra:
-    let
-      home = if lib.hasSuffix "darwin" system then "/Users/user" else "/home/user";
-    in
+  pkgsFor = system: import inputs.nixpkgs { inherit system; };
+  homeOnWith =
+    home: system: extra:
     inputs.home-manager.lib.homeManagerConfiguration {
-      pkgs = import inputs.nixpkgs { inherit system; };
+      pkgs = pkgsFor system;
       modules = [
         mod
         {
@@ -45,6 +43,8 @@ let
         }
       ];
     };
+  homeOn =
+    system: homeOnWith (if lib.hasSuffix "darwin" system then "/Users/user" else "/home/user") system;
   linuxHome = homeOn linuxSystem { };
   darwinHome = homeOn darwinSystem { };
 
@@ -88,11 +88,44 @@ in
         touch $out
       '';
 
-  # Both platforms render the same keys: only the paths of the home differ.
+  # The same agent.toml as the lib, and so as the system modules (which render through the same function): the file in the Linux unit
+  # and in the macOS agent is the file `lib.mkAgentConfig` renders from the same values and the same password path.
+  home-manager-is-the-lib-config =
+    let
+      libFile =
+        system: home: passwordFile:
+        builtins.unsafeDiscardStringContext (
+          toString (
+            inputs.self.lib.mkAgentConfig {
+              pkgs = pkgsFor system;
+              passwordPath = passwordFile;
+              config = builtins.removeAttrs (values home) [
+                "passwordFile"
+                "enable"
+                "package"
+              ];
+            }
+          )
+        );
+      linuxExec = builtins.unsafeDiscardStringContext (builtins.head linuxUnit.Service.ExecStart);
+      darwinFile = builtins.unsafeDiscardStringContext (
+        builtins.elemAt darwinAgent.config.ProgramArguments 2
+      );
+    in
+    assert lib.assertMsg
+      (lib.hasSuffix " --config ${libFile linuxSystem "/home/user" "/home/user/.config/xmpp-agent/password"}" linuxExec)
+      "the Linux unit must start the agent with the file lib.mkAgentConfig renders";
+    assert lib.assertMsg (
+      darwinFile == libFile darwinSystem "/Users/user" "/Users/user/.config/xmpp-agent/password"
+    ) "the macOS agent must start the agent with the file lib.mkAgentConfig renders";
+    pkgs.runCommand "xmpp-agent-home-manager-is-the-lib-config" { } "touch $out";
+
+  # With the same home on both platforms the settings are equal, value for value, not only key for key.
   home-manager-same-settings =
     assert lib.assertMsg (
-      builtins.attrNames (settingsOf linuxHome) == builtins.attrNames (settingsOf darwinHome)
-    ) "the Linux and the macOS agent must render the same agent.toml keys";
+      settingsOf (homeOnWith "/home/user" linuxSystem { })
+      == settingsOf (homeOnWith "/home/user" darwinSystem { })
+    ) "the Linux and the macOS agent must render equal settings for equal values";
     pkgs.runCommand "xmpp-agent-home-manager-same-settings" { } "touch $out";
 
   # The binary accepts the file, and the file holds the path of the password file, never a secret.
@@ -112,9 +145,19 @@ in
     assert lib.assertMsg (refuses {
       passwordFile = "relative/password";
     }) "a relative password file must be refused";
-    pkgs.runCommand "xmpp-agent-home-manager-no-secret" { nativeBuildInputs = [ pkgs.jq ]; } ''
-      echo '${json linuxUnit}' > unit.json
-      ! grep -q 'XAT_PASSWORD=' unit.json
-      touch $out
-    '';
+    # The password file's path lives in the rendered agent.toml only: neither unit holds it, nor any secret, so the unit and the plist
+    # are safe to read for anyone who can read the store.
+    assert lib.assertMsg (
+      !(lib.hasInfix (values "/home/user").passwordFile (json linuxUnit))
+    ) "the systemd user unit must not hold the password file path";
+    assert lib.assertMsg (
+      !(lib.hasInfix (values "/Users/user").passwordFile (json darwinAgent))
+    ) "the launchd agent must not hold the password file path";
+    assert lib.assertMsg (
+      !(lib.hasInfix "password" (
+        lib.toLower (json (builtins.removeAttrs linuxUnit.Service [ "ExecStart" ]))
+      ))
+    ) "the systemd user unit must hold no password field";
+    pkgs.runCommand "xmpp-agent-home-manager-no-secret" { }
+      "grep -q 'password_file = \"/home/user/.config/xmpp-agent/password\"' ${toml} && touch $out";
 }

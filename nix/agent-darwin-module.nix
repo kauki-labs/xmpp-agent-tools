@@ -14,12 +14,7 @@ let
 in
 {
   options.services.xmpp-agent = shared.options pkgs // {
-    outputPath = mkOption {
-      type = types.nullOr types.str;
-      default = null;
-      example = "/Users/user/Library/Logs/xmpp-agent.out";
-      description = "File for the process's standard output and error (start-up errors, panics). Discarded when null. The agent's own log is `logPath`.";
-    };
+    outputPath = shared.outputPath;
 
     settings = mkOption {
       type = types.attrs;
