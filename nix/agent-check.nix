@@ -195,6 +195,29 @@ in
     touch $out
   '';
 
+  # The agent reads the password from the path the module renders. `XAT_PASSWORD` and `XAT_PASSWORD_FILE` are unset here: either one
+  # would win over the file's `password_file`, so a wrong rendered path would still pass the checks that set `XAT_PASSWORD`.
+  # `SECRET_ENV` in crates/xmpp-agent/src/config.rs lists both. The password file is read only when neither is set.
+  agent-password-file = pkgs.runCommand "xmpp-agent-password-file" { } ''
+    unset XAT_PASSWORD XAT_PASSWORD_FILE
+    export XAT_CWD="$PWD"
+    rendered=/run/credentials/xmpp-agent.service/password
+    printf 'placeholder-secret\n' > secret
+    # the rendered file, with its password path pointed at a real file
+    cp ${toml { }} good.toml && chmod u+w good.toml
+    grep -q "password_file = \"$rendered\"" good.toml
+    sed -i "s|password_file = \"$rendered\"|password_file = \"$PWD/secret\"|" good.toml
+    ! grep -q "$rendered" good.toml
+    ${package}/bin/xmpp-agent --check-config --config good.toml | grep -q 'config ok'
+    # the same file with a path that does not exist: the start is refused, and the error holds no secret
+    sed -i "s|password_file = \"$PWD/secret\"|password_file = \"$PWD/missing\"|" good.toml
+    code=0
+    ${package}/bin/xmpp-agent --check-config --config good.toml 2> err || code=$?
+    test "$code" = 2
+    ! grep -q 'placeholder-secret' err
+    touch $out
+  '';
+
   # Its parser refuses an unknown key, so a password written into the file stops the start: the check fails if the module ever lets one through.
   # The parser reports the line only, never the key or its value, so the error must name neither.
   agent-settings-unknown-key = pkgs.runCommand "xmpp-agent-settings-unknown-key" { } ''
