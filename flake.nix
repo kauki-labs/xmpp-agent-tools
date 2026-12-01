@@ -7,10 +7,13 @@
     rust-overlay.url = "github:oxalica/rust-overlay";
     crane.url = "github:ipetkov/crane";
     treefmt-nix.url = "github:numtide/treefmt-nix";
+    # Used by the template check only: no output of this flake needs it.
+    nix-darwin.url = "github:nix-darwin/nix-darwin";
 
     flake-parts.inputs.nixpkgs-lib.follows = "nixpkgs";
     rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
     treefmt-nix.inputs.nixpkgs.follows = "nixpkgs";
+    nix-darwin.inputs.nixpkgs.follows = "nixpkgs";
   };
 
   outputs =
@@ -132,6 +135,11 @@
               package = xat.agentPackage;
               module = inputs.self.darwinModules.xmpp-agent or null;
               defaultModule = inputs.self.darwinModules.default or null;
+            }
+            // import ./nix/template-check.nix {
+              inherit inputs pkgs;
+              package = xat.agentPackage;
+              template = inputs.self.templates.default or null;
             }
             // import ./nix/lib-check.nix {
               inherit inputs pkgs;
