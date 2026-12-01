@@ -19,7 +19,7 @@ when a system is missing from a per-system output. `<system>` is `x86_64-linux`,
 | `darwinModules.xmpp-agent` | A launchd user agent. The plist holds paths only. | nix-darwin (macOS) |
 | `homeManagerModules.xmpp-agent` | One agent for one user: a systemd user unit on Linux, a launchd agent on macOS. Same options, same `agent.toml`. | home-manager on Linux and macOS |
 | `lib.mkAgentConfig`, `lib.agentOptions` | The module's options and its `agent.toml`, as functions, for a consumer that builds its own unit. | Any `pkgs` |
-| `templates.default` | A starting flake with a NixOS host and a nix-darwin host that run the agent, with placeholder values. | NixOS x86_64, macOS aarch64 |
+| `templates.default` | A starting flake with a NixOS host and a nix-darwin host that run the agent, with placeholder values. | NixOS x86_64, nix-darwin aarch64 or x86_64 |
 | `apps.<system>.audit` | `nix run .#audit`: cargo audit against a fresh clone of the RustSec database. | All four systems |
 | `devShells.<system>.default` | The development shell of this repository. | All four systems |
 | `checks.<system>.<name>` | Every check of the flake, built by `nix flake check`. | All four systems |
@@ -31,9 +31,8 @@ With the overlay (`nixpkgs.overlays = [ inputs.xmpp-agent-tools.overlays.default
 otherwise, so the overlay is optional.
 
 The overlay packages are built from this flake's pinned `nixpkgs`, not from yours: your overlays and your `nixpkgs` version do not change
-them, because they are built from this flake's `nixpkgs`. To build everything from one `nixpkgs`, make the input follow it:
-`inputs.xmpp-agent-tools.inputs.nixpkgs.follows = "nixpkgs";`. On a platform outside the four below, using an overlay package fails with
-a message that names the platform.
+them. To build everything from one `nixpkgs`, make the input follow it: `inputs.xmpp-agent-tools.inputs.nixpkgs.follows = "nixpkgs";`.
+On a platform outside the four systems above, using an overlay package fails with a message that names the platform.
 
 The packages build for `x86_64-linux`, `aarch64-linux`, `x86_64-darwin` and `aarch64-darwin`.
 

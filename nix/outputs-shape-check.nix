@@ -94,6 +94,29 @@ let
     )
     ++ [ "formatter.<system>" ]
     ++ lib.concatLists (lib.mapAttrsToList (set: expected: map (n: "${set}.${n}") expected) flat);
+  # The platforms the table must give for each row, by row name. The check compares the cell, so a row that claims more or less than this
+  # fails; an output added to the flake needs its platform stated here as well as in the table.
+  fourSystems = "All four systems";
+  platformOf = {
+    "packages.<system>.xmpp-agent" = fourSystems;
+    "packages.<system>.xmpp-agent-provision" = fourSystems;
+    "packages.<system>.xmpp-agent-rights" = fourSystems;
+    "packages.<system>.default" = fourSystems;
+    "apps.<system>.audit" = fourSystems;
+    "devShells.<system>.default" = fourSystems;
+    "checks.<system>.<name>" = fourSystems;
+    "formatter.<system>" = fourSystems;
+    "overlays.default" = "Any `pkgs` on the four systems";
+    "nixosModules.default" = "NixOS, nix-darwin";
+    "darwinModules.default" = "NixOS, nix-darwin";
+    "nixosModules.xmpp-agent" = "NixOS (Linux)";
+    "nixosModules.xmpp-agent-rights" = "NixOS (Linux)";
+    "darwinModules.xmpp-agent" = "nix-darwin (macOS)";
+    "homeManagerModules.xmpp-agent" = "home-manager on Linux and macOS";
+    "lib.agentOptions" = "Any `pkgs`";
+    "lib.mkAgentConfig" = "Any `pkgs`";
+    "templates.default" = "NixOS x86_64, nix-darwin aarch64 or x86_64";
+  };
   docLines = lib.splitString "\n" (builtins.readFile ../docs/nix.md);
   # Rows of the first table: `| Output | What | Platforms |`, then `| ... | ... | ... |`.
   takeWhile =
@@ -125,9 +148,33 @@ let
       builtins.filter builtins.isList (builtins.split "`([^`]*)`" (builtins.head (cells row)))
     );
   documented = lib.concatMap rowNames (lib.drop 1 tableRows);
+  # Every documented name with the platforms cell of its row.
+  documentedPlatforms = lib.concatMap (
+    row:
+    map (n: {
+      name = n;
+      platforms = builtins.elemAt (cells row) 2;
+    }) (rowNames row)
+  ) (lib.drop 1 tableRows);
+  wrongPlatforms = builtins.filter (
+    d: (platformOf.${d.name} or null) != null && platformOf.${d.name} != d.platforms
+  ) documentedPlatforms;
   shapeOfRows =
     lib.optional (tableRows == [ ]) "docs/nix.md has no `| Output | What | Platforms |` table"
     ++ map (n: "docs/nix.md does not list `${n}`") (lib.subtractLists documented expectedRows)
+    ++ map (
+      d:
+      "docs/nix.md gives `${d.name}` the platforms \"${d.platforms}\", expected \"${platformOf.${d.name}}\""
+    ) wrongPlatforms
+    ++ map (n: "platformOf has no entry for `${n}`") (
+      lib.subtractLists (builtins.attrNames platformOf) expectedRows
+    )
+    ++ map (n: "platformOf has `${n}`, which the flake does not export") (
+      lib.subtractLists expectedRows (builtins.attrNames platformOf)
+    )
+    ++ lib.optional (
+      builtins.length (lib.unique documented) != builtins.length documented
+    ) "docs/nix.md lists an output twice"
     ++ map (n: "docs/nix.md lists `${n}`, which the flake does not export") (
       lib.subtractLists expectedRows documented
     )

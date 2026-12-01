@@ -152,23 +152,8 @@
             }
             // import ./nix/outputs-shape-check.nix {
               inherit pkgs;
-              # The flake's outputs, without the attributes Nix adds to `self` (source information, revisions).
-              outputs = removeAttrs inputs.self [
-                "_type"
-                "dirtyRev"
-                "dirtyShortRev"
-                "inputs"
-                "lastModified"
-                "lastModifiedDate"
-                "narHash"
-                "outPath"
-                "outputs"
-                "rev"
-                "revCount"
-                "shortRev"
-                "sourceInfo"
-                "submodules"
-              ];
+              # `self.outputs` is what the flake's `outputs` function returned: no source information, no revisions.
+              outputs = inputs.self.outputs;
             }
             // import ./nix/template-check.nix {
               inherit inputs pkgs;
