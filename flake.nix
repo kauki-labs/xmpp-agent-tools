@@ -10,11 +10,14 @@
     # Used by the template check only: no output of this flake needs it.
     # nix-darwin must be on the branch of the nixpkgs release it is used with (it refuses a mismatch).
     nix-darwin.url = "github:nix-darwin/nix-darwin/nix-darwin-26.11";
+    # Used by the checks only: no output of this flake needs it, and a consumer's own home-manager is not touched.
+    home-manager.url = "github:nix-community/home-manager";
 
     flake-parts.inputs.nixpkgs-lib.follows = "nixpkgs";
     rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
     treefmt-nix.inputs.nixpkgs.follows = "nixpkgs";
     nix-darwin.inputs.nixpkgs.follows = "nixpkgs";
+    home-manager.inputs.nixpkgs.follows = "nixpkgs";
   };
 
   outputs =
@@ -56,6 +59,10 @@
         path = ./templates/default;
         description = "A host that runs xmpp-agent, on NixOS and on macOS (nix-darwin)";
       };
+      # The home-manager module of the agent: one agent for one user, a systemd user unit on Linux and a launchd agent on macOS.
+      flake.homeManagerModules.xmpp-agent = withKey "xmpp-agent-tools/homeManagerModules.xmpp-agent" (
+        import ./nix/agent-home-manager-module.nix { inherit (inputs) self; }
+      );
 
       # The same option set and the same agent.toml as the modules, for a consumer that wires its own service.
       flake.lib = import ./nix/lib.nix { inherit (inputs) self; };
@@ -147,6 +154,11 @@
               inherit inputs pkgs;
               package = xat.agentPackage;
               template = inputs.self.templates.default or null;
+            }
+            // import ./nix/home-manager-check.nix {
+              inherit inputs pkgs;
+              package = xat.agentPackage;
+              module = inputs.self.homeManagerModules.xmpp-agent or null;
             }
             // import ./nix/lib-check.nix {
               inherit inputs pkgs;
