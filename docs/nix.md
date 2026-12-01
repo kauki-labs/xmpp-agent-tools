@@ -67,6 +67,7 @@ existing user instead. On macOS the launchd user agent runs as the logged-in use
 | `signing.requireSignedApprovals`, `signing.requireSignedPrompts` | bool | `null` (off) | Refuse unsigned approvals or prompts. |
 | `directory.document` | string | `null` | The directory document (a file or an https URL). |
 | `metricsListen` | string | `null` | Address of the metrics endpoint; off when `null`. |
+| `xmppProxy` | string | `null` | HTTP CONNECT proxy for the XMPP connection, `HOST:PORT` or `http://HOST:PORT`; needs `serverHost`. No user name or password: a value with one is refused at evaluation. Direct when `null`. |
 | `user` (NixOS only) | string | `null` | Run as this user instead of a transient one. |
 | `outputPath` (macOS only) | string | `null` | File for the process's stdout and stderr. |
 
