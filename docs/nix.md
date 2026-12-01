@@ -12,7 +12,7 @@ and share one option set (`nix/agent-options.nix`), so they cannot drift.
 | `darwinModules.xmpp-agent` | A launchd user agent. The plist holds paths only. |
 
 With the overlay (`nixpkgs.overlays = [ inputs.xmpp-agent-tools.overlays.default ];`) you can write
-`environment.systemPackages = [ pkgs.xmpp-agent ];`. Your `nixpkgs` stays yours: the flake does not need to follow it. The modules take
+`environment.systemPackages = [ pkgs.xmpp-agent ];`. Your `nixpkgs` stays yours: the overlay does not change it and the flake does not need to follow it. The packages are built from this flake's pinned `nixpkgs`, so they bring their own copy of the libraries; to build them from yours instead (one closure), set `inputs.xmpp-agent-tools.inputs.nixpkgs.follows = "nixpkgs";`. The modules take
 `pkgs.xmpp-agent` (or `pkgs.xmpp-agent-rights`) as the `package` default when your `pkgs` has it, and this flake's own package
 otherwise, so the overlay is optional.
 

@@ -37,7 +37,10 @@
       flake.overlays.default =
         final: _prev:
         let
-          packages = inputs.self.packages.${final.stdenv.hostPlatform.system};
+          system = final.stdenv.hostPlatform.system;
+          packages =
+            inputs.self.packages.${system}
+              or (throw "xmpp-agent-tools has no packages for ${system}; it has packages for: ${builtins.concatStringsSep ", " (builtins.attrNames inputs.self.packages)}");
         in
         {
           inherit (packages) xmpp-agent xmpp-agent-provision xmpp-agent-rights;
