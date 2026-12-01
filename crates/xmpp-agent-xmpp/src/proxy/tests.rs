@@ -1,6 +1,44 @@
 use super::*;
 use rstest::rstest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
+use tokio::time::timeout;
+
+/// Any wait in these tests gets a deadline: a broken `tunnel` leaves the proxy side or the reader waiting for bytes nobody
+/// sends, and that must fail by assertion, not hang the suite.
+async fn soon<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
+    timeout(std::time::Duration::from_secs(5), f)
+        .await
+        .unwrap_or_else(|_| panic!("{what} should finish within 5 seconds"))
+}
+
+async fn tunnel_within(io: &mut tokio::io::DuplexStream, host: &str, port: u16) -> io::Result<()> {
+    soon("tunnel", tunnel(io, host, port)).await
+}
+
+#[rstest]
+#[case::plain("chat.example.org")]
+#[case::ipv4("192.0.2.1")]
+#[case::ipv6("2001:db8::1")]
+#[case::dash_and_digit("a-1.example.org")]
+fn check_target_should_accept(#[case] host: &str) {
+    assert_eq!(check_target(host), Ok(()));
+}
+
+#[rstest]
+#[case::empty("")]
+#[case::space("chat example.org")]
+#[case::tab("chat\texample.org")]
+#[case::newline("chat\nexample.org")]
+#[case::nul("chat\0example.org")]
+#[case::slash("chat.example.org/x")]
+#[case::at("user@chat.example.org")]
+#[case::question("chat.example.org?x")]
+#[case::hash("chat.example.org#x")]
+#[case::open_bracket("[chat.example.org")]
+#[case::close_bracket("chat.example.org]")]
+fn check_target_should_refuse(#[case] host: &str) {
+    assert!(check_target(host).is_err(), "{host:?} must be refused");
+}
 
 #[rstest]
 #[case("127.0.0.1:3128", "127.0.0.1", 3128)]
@@ -67,10 +105,10 @@ async fn tunnel_should_send_one_connect_request_for_the_target() {
         proxy,
         b"HTTP/1.1 200 Connection established\r\n\r\n",
     ));
-    tunnel(&mut client, "chat.example.org", 5223)
+    tunnel_within(&mut client, "chat.example.org", 5223)
         .await
         .expect("a 200 opens the tunnel");
-    let sent = proxy.await.unwrap();
+    let sent = soon("the proxy side", proxy).await.unwrap();
     assert_eq!(
         sent,
         "CONNECT chat.example.org:5223 HTTP/1.1\r\nHost: chat.example.org:5223\r\n\r\n"
@@ -81,9 +119,11 @@ async fn tunnel_should_send_one_connect_request_for_the_target() {
 async fn tunnel_should_bracket_an_ipv6_target() {
     let (mut client, proxy) = duplex(4096);
     let proxy = tokio::spawn(answer(proxy, b"HTTP/1.0 200 OK\r\n\r\n"));
-    tunnel(&mut client, "2001:db8::1", 5223).await.unwrap();
+    tunnel_within(&mut client, "2001:db8::1", 5223)
+        .await
+        .unwrap();
     assert!(
-        proxy
+        soon("the proxy side", proxy)
             .await
             .unwrap()
             .starts_with("CONNECT [2001:db8::1]:5223 HTTP/1.1\r\n")
@@ -107,9 +147,13 @@ async fn tunnel_should_leave_the_bytes_after_the_answer_for_the_caller() {
             .await
             .unwrap();
     });
-    tunnel(&mut client, "chat.example.org", 5223).await.unwrap();
+    tunnel_within(&mut client, "chat.example.org", 5223)
+        .await
+        .unwrap();
     let mut rest = [0u8; 11];
-    client.read_exact(&mut rest).await.unwrap();
+    soon("the read", client.read_exact(&mut rest))
+        .await
+        .unwrap();
     assert_eq!(&rest, b"FIRST-BYTES");
 }
 
@@ -125,7 +169,7 @@ async fn tunnel_should_refuse_a_status_other_than_200(
 ) {
     let (mut client, proxy) = duplex(4096);
     tokio::spawn(answer(proxy, reply));
-    let err = tunnel(&mut client, "chat.example.org", 5223)
+    let err = tunnel_within(&mut client, "chat.example.org", 5223)
         .await
         .expect_err("only a 200 opens the tunnel");
     let refused = err
@@ -179,7 +223,7 @@ async fn tunnel_should_fail_on_an_answer_that_is_not_a_success(#[case] reply: &'
         proxy.write_all(reply).await.unwrap();
         // closing here ends the stream for the case with no blank line
     });
-    let err = tunnel(&mut client, "chat.example.org", 5223)
+    let err = tunnel_within(&mut client, "chat.example.org", 5223)
         .await
         .expect_err("must not open the tunnel");
     // none of these is a policy refusal: they are not retried as one
@@ -209,7 +253,7 @@ async fn tunnel_should_refuse_an_answer_head_that_never_ends() {
             }
         }
     });
-    let err = tunnel(&mut client, "chat.example.org", 5223)
+    let err = tunnel_within(&mut client, "chat.example.org", 5223)
         .await
         .expect_err("an unbounded head is refused");
     assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
@@ -223,7 +267,7 @@ async fn tunnel_should_refuse_an_answer_head_that_never_ends() {
 #[tokio::test]
 async fn tunnel_should_not_send_a_target_that_could_inject_a_header(#[case] host: &str) {
     let (mut client, mut proxy) = duplex(4096);
-    let err = tunnel(&mut client, host, 5223)
+    let err = tunnel_within(&mut client, host, 5223)
         .await
         .expect_err("a bad target is refused");
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{err}");
