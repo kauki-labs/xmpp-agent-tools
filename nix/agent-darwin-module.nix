@@ -44,7 +44,7 @@ in
         ProgramArguments = [
           (lib.getExe cfg.package)
           "--config"
-          "${(pkgs.formats.toml { }).generate "agent.toml" cfg.settings}"
+          "${shared.file pkgs cfg.settings}"
         ];
         WorkingDirectory = cfg.cwd;
         RunAtLoad = true;

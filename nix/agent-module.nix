@@ -44,9 +44,7 @@ in
       after = [ "network-online.target" ];
       environment.HOME = lib.mkIf (cfg.user == null) "/var/lib/xmpp-agent";
       serviceConfig = {
-        ExecStart = "${lib.getExe cfg.package} --config ${
-          (pkgs.formats.toml { }).generate "agent.toml" cfg.settings
-        }";
+        ExecStart = "${lib.getExe cfg.package} --config ${shared.file pkgs cfg.settings}";
         LoadCredential = [ "password:${cfg.passwordFile}" ];
         Restart = "on-failure";
         RestartSec = "5s";

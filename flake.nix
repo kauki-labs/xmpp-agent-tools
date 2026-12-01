@@ -47,6 +47,9 @@
         import ./nix/agent-darwin-module.nix { inherit (inputs) self; }
       );
 
+      # The same option set and the same agent.toml as the modules, for a consumer that wires its own service.
+      flake.lib = import ./nix/lib.nix { inherit (inputs) self; };
+
       # One import for a host: every module of the platform. The individual modules stay exported.
       flake.nixosModules.default.imports = [
         inputs.self.nixosModules.xmpp-agent
@@ -129,6 +132,12 @@
               package = xat.agentPackage;
               module = inputs.self.darwinModules.xmpp-agent or null;
               defaultModule = inputs.self.darwinModules.default or null;
+            }
+            // import ./nix/lib-check.nix {
+              inherit inputs pkgs;
+              package = xat.agentPackage;
+              flakeLib = inputs.self.lib or null;
+              nixosModule = inputs.self.nixosModules.xmpp-agent;
             }
             // import ./nix/default-modules-check.nix {
               inherit inputs pkgs;

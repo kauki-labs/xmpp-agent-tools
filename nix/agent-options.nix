@@ -186,6 +186,9 @@ in
       directory = set { document = cfg.directory.document; };
     };
 
+  # The agent.toml as a file. The modules and `lib.mkAgentConfig` both call this, so a consumer's own service gets the same file.
+  file = pkgs: settings: (pkgs.formats.toml { }).generate "agent.toml" settings;
+
   # Refusals at evaluation time: a secret in the store, a relative path.
   assertions = cfg: [
     {
