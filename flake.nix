@@ -160,6 +160,10 @@
               package = xat.agentPackage;
               template = inputs.self.templates.default or null;
             }
+            // import ./nix/mac-builder-check.nix {
+              inherit inputs pkgs;
+              darwinModule = inputs.self.darwinModules.default;
+            }
             // import ./nix/home-manager-check.nix {
               inherit inputs pkgs;
               package = xat.agentPackage;
