@@ -11,6 +11,7 @@ and share one option set (`nix/agent-options.nix`), so they cannot drift.
 | `nixosModules.default`, `darwinModules.default` | One import for a host: the agent and the rights service on NixOS, the agent on macOS. The modules below stay exported one by one. |
 | `nixosModules.xmpp-agent` | A hardened systemd unit. The password is a systemd credential. |
 | `darwinModules.xmpp-agent` | A launchd user agent. The plist holds paths only. |
+| `lib.mkAgentConfig`, `lib.agentOptions` | The module's options and its `agent.toml`, as functions, for a consumer that builds its own unit. |
 
 With the overlay (`nixpkgs.overlays = [ inputs.xmpp-agent-tools.overlays.default ];`) you can write
 `environment.systemPackages = [ pkgs.xmpp-agent ];`. Your `nixpkgs` stays yours: the flake does not need to follow it. The modules take
@@ -23,6 +24,11 @@ them, because they are built from this flake's `nixpkgs`. To build everything fr
 a message that names the platform.
 
 The packages build for `x86_64-linux`, `aarch64-linux`, `x86_64-darwin` and `aarch64-darwin`.
+
+To run the agent from your own unit (a container, a microVM, another init system), use the library. `lib.agentOptions pkgs` is the
+option set the modules use. `lib.mkAgentConfig { inherit pkgs; passwordPath = "/run/secrets/agent-password"; config = { jid = ...; cwd = ...; }; }`
+checks the values against those options and the modules' assertions, and returns the `agent.toml` store file. The file is
+the one the NixOS and darwin modules write for the same values. `passwordPath` is a path outside the store; the file holds the path, never the secret.
 
 ## Secrets
 
