@@ -135,6 +135,30 @@ async fn tunnel_should_refuse_a_status_other_than_200(
     assert_eq!(refused.0, status);
 }
 
+#[test]
+fn a_proxy_refusal_should_say_the_status() {
+    assert_eq!(
+        ProxyRefused(407).to_string(),
+        "the proxy refused the CONNECT (status 407)"
+    );
+}
+
+#[tokio::test]
+async fn refusal_should_find_the_proxy_refusal_and_nothing_else() {
+    let (mut client, proxy) = duplex(4096);
+    tokio::spawn(answer(
+        proxy,
+        b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n",
+    ));
+    let err = tunnel(&mut client, "chat.example.org", 5223)
+        .await
+        .expect_err("a 407 does not open the tunnel");
+    assert_eq!(refusal(&err).map(|r| r.0), Some(407));
+    // an I/O error that is not a refusal, and one without a source, hold none
+    assert!(refusal(&io::Error::other("the proxy hung up")).is_none());
+    assert!(refusal(&io::Error::from(io::ErrorKind::UnexpectedEof)).is_none());
+}
+
 #[rstest]
 #[case::not_http(b"SSH-2.0-OpenSSH_9.9\r\n\r\n".as_slice())]
 #[case::no_status(b"HTTP/1.1\r\n\r\n".as_slice())]

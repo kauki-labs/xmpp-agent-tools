@@ -221,6 +221,12 @@ fn a_malformed_key_list_in_the_environment_stops_the_start(#[case] list: &str) {
         ..Env::default()
     };
     invalid(load(MINIMAL, &env), "signing.keys");
+    // refused as a malformed entry, not by a later check of the JID or the path (which also name this field)
+    let reason = load(MINIMAL, &env).unwrap_err().to_string();
+    assert!(
+        reason.contains("each entry must be <jid>=<path>"),
+        "{reason}"
+    );
 }
 
 #[test]
