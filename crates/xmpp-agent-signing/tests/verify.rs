@@ -557,22 +557,52 @@ fn a_different_sender_time_or_text_is_not_a_repeat() {
 }
 
 #[test]
-fn an_entry_is_forgotten_after_its_window_and_the_memory_is_bounded() {
+fn one_sender_filling_the_memory_does_not_lock_another_sender_out() {
+    let mut replay = Replay::new(2);
+    for at in [T0, T0 + 1] {
+        assert_eq!(replay.admit("a@x", &signed(at, ROOM), T0 + 2, 300), Ok(()));
+    }
+    // a is at its own limit
+    assert_eq!(
+        replay.admit("a@x", &signed(T0 + 2, ROOM), T0 + 2, 300),
+        Err(Refusal::TooMany)
+    );
+    // b has a memory of its own, and a repeat of a is still a repeat, not a "too many"
+    assert_eq!(replay.admit("b@x", &signed(T0, ROOM), T0 + 2, 300), Ok(()));
+    assert_eq!(
+        replay.admit("b@x", &signed(T0 + 1, ROOM), T0 + 2, 300),
+        Ok(())
+    );
+    assert_eq!(
+        replay.admit("b@x", &signed(T0 + 2, ROOM), T0 + 2, 300),
+        Err(Refusal::TooMany)
+    );
+    assert_eq!(
+        replay.admit("a@x", &signed(T0, ROOM), T0 + 2, 300),
+        Err(Refusal::Replayed)
+    );
+}
+
+#[test]
+fn an_entry_is_forgotten_after_its_window_and_the_memory_of_a_sender_is_bounded() {
     let mut replay = Replay::new(2);
     assert_eq!(replay.admit("a@x", &signed(T0, ROOM), T0, 300), Ok(()));
-    assert_eq!(replay.admit("b@x", &signed(T0, ROOM), T0, 300), Ok(()));
+    assert_eq!(
+        replay.admit("a@x", &signed(T0, "two@rooms.example"), T0, 300),
+        Ok(())
+    );
     // full: a third one is refused, not accepted without a record
     assert_eq!(
-        replay.admit("c@x", &signed(T0, ROOM), T0, 300),
+        replay.admit("a@x", &signed(T0, "three@rooms.example"), T0, 300),
         Err(Refusal::TooMany)
     );
     // an entry lives until created + window (inclusive), then it is purged and there is room again
     assert_eq!(
-        replay.admit("c@x", &signed(T0 + 300, ROOM), T0 + 300, 300),
+        replay.admit("a@x", &signed(T0 + 300, ROOM), T0 + 300, 300),
         Err(Refusal::TooMany)
     );
     assert_eq!(
-        replay.admit("c@x", &signed(T0 + 301, ROOM), T0 + 301, 300),
+        replay.admit("a@x", &signed(T0 + 301, ROOM), T0 + 301, 300),
         Ok(())
     );
     // and the forgotten one can come again (the freshness check refuses it by then)
