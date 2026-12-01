@@ -38,7 +38,9 @@ let
   homes = lib.concatLists (
     builtins.filter builtins.isList (builtins.split "(/Users|/home)/([A-Za-z0-9._-]+)" flakeText)
   );
-  foreignDomains = builtins.filter (d: !(lib.hasSuffix "example.org" d)) addresses;
+  foreignDomains = builtins.filter (
+    d: !(d == "example.org" || lib.hasSuffix ".example.org" d)
+  ) addresses;
   foreignHomes = builtins.filter (
     h:
     !(builtins.elem h [
