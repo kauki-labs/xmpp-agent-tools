@@ -10,7 +10,7 @@ let
   lib = pkgs.lib;
   hostSystem = pkgs.stdenv.hostPlatform.system;
   linuxSystem = lib.replaceStrings [ "darwin" ] [ "linux" ] hostSystem;
-  darwinSystem = lib.replaceStrings [ "linux" ] [ "darwin" ] hostSystem;
+  darwinSystem = "aarch64-darwin";
   mod =
     assert lib.assertMsg (module != null) "homeManagerModules.xmpp-agent is not exported";
     module;
@@ -52,8 +52,11 @@ let
   json = value: builtins.unsafeDiscardStringContext (builtins.toJSON value);
   linuxUnit = linuxHome.config.systemd.user.services.xmpp-agent;
   darwinAgent = darwinHome.config.launchd.agents.xmpp-agent;
-  failed = hm: builtins.filter (a: !a.assertion) hm.config.assertions;
-  messages = extra: json (map (a: a.message) (failed (homeOn linuxSystem extra)));
+  # home-manager refuses a configuration with a failed assertion as soon as its `config` is read, so a refusal is an evaluation failure.
+  refuses =
+    extra:
+    !(builtins.tryEval (builtins.deepSeq (homeOn linuxSystem extra).config.home.homeDirectory true))
+    .success;
   # The agent.toml data does not depend on the platform: the same options give the same keys, only the paths differ by the home.
   settingsOf = hm: hm.config.services.xmpp-agent.settings;
   toml = (pkgs.formats.toml { }).generate "agent.toml" ((settingsOf linuxHome) // { });
@@ -63,7 +66,7 @@ in
     pkgs.runCommand "xmpp-agent-home-manager-linux-unit" { nativeBuildInputs = [ pkgs.jq ]; }
       ''
         echo '${json linuxUnit}' > unit.json
-        jq -e '.Service.ExecStart | test("xmpp-agent --config ")' unit.json
+        jq -e '.Service.ExecStart | join(" ") | test("xmpp-agent --config ")' unit.json
         jq -e '.Install.WantedBy == ["default.target"]' unit.json
         jq -e '.Service.WorkingDirectory == "/home/user/work"' unit.json
         jq -e '.Service.Restart == "on-failure"' unit.json
@@ -102,14 +105,16 @@ in
 
   # A password file in the store is world-readable: refused, as in the system modules. Neither unit holds a secret.
   home-manager-no-secret =
-    pkgs.runCommand "xmpp-agent-home-manager-no-secret" { nativeBuildInputs = [ pkgs.jq ]; }
-      ''
-        echo '${messages { passwordFile = "${pkgs.hello}/share/password"; }}' > refused.json
-        jq -e 'length >= 1 and (.[0] | test("password"))' refused.json
-        echo '${messages { }}' > ok.json
-        jq -e 'length == 0' ok.json
-        echo '${json linuxUnit}' > unit.json
-        ! grep -q 'XAT_PASSWORD=' unit.json
-        touch $out
-      '';
+    assert lib.assertMsg (!refuses { }) "the control configuration must evaluate";
+    assert lib.assertMsg (refuses {
+      passwordFile = "${pkgs.hello}/share/password";
+    }) "a password file in the Nix store must be refused";
+    assert lib.assertMsg (refuses {
+      passwordFile = "relative/password";
+    }) "a relative password file must be refused";
+    pkgs.runCommand "xmpp-agent-home-manager-no-secret" { nativeBuildInputs = [ pkgs.jq ]; } ''
+      echo '${json linuxUnit}' > unit.json
+      ! grep -q 'XAT_PASSWORD=' unit.json
+      touch $out
+    '';
 }

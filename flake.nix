@@ -50,6 +50,11 @@
         import ./nix/agent-darwin-module.nix { inherit (inputs) self; }
       );
 
+      # The home-manager module of the agent: one agent for one user, a systemd user unit on Linux and a launchd agent on macOS.
+      flake.homeManagerModules.xmpp-agent = withKey "xmpp-agent-tools/homeManagerModules.xmpp-agent" (
+        import ./nix/agent-home-manager-module.nix { inherit (inputs) self; }
+      );
+
       # The same option set and the same agent.toml as the modules, for a consumer that wires its own service.
       flake.lib = import ./nix/lib.nix { inherit (inputs) self; };
 
