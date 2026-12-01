@@ -37,6 +37,10 @@ fn parse_proxy_should_accept_host_and_port(
 #[case::trailing_slash("http://127.0.0.1:3128/")]
 fn parse_proxy_should_refuse(#[case] raw: &str) {
     let err = parse_proxy(raw).expect_err("must be refused");
+    // a scheme other than http is named as such, not only caught later by the path check
+    if raw.contains("://") && !raw.starts_with("http://") {
+        assert!(err.contains("only http://"), "{err}");
+    }
     // the text of a refused value may hold a password: the message must not repeat it
     assert!(!err.contains("secret"), "{err}");
 }
@@ -136,6 +140,9 @@ async fn tunnel_should_refuse_a_status_other_than_200(
 #[case::no_status(b"HTTP/1.1\r\n\r\n".as_slice())]
 #[case::word_status(b"HTTP/1.1 OK fine\r\n\r\n".as_slice())]
 #[case::wrong_version(b"HTTP/2 200 OK\r\n\r\n".as_slice())]
+// three digits and then more: not the status 200 (a mutant that joins the two checks with `&&` reads it as one)
+#[case::four_digit_status(b"HTTP/1.1 2000 OK\r\n\r\n".as_slice())]
+#[case::status_glued_to_text(b"HTTP/1.1 200OK\r\n\r\n".as_slice())]
 #[case::empty_line(b"\r\n\r\n".as_slice())]
 #[case::closed_before_the_head_ends(b"HTTP/1.1 200 OK\r\n".as_slice())]
 #[tokio::test]
