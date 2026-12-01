@@ -2,6 +2,7 @@
 # cannot drift. A secret is never an option: the password is a file the operator names, read at run time.
 { lib, self }:
 let
+  messages = import ./messages.nix;
   inherit (lib) mkOption mkEnableOption types;
   stringList =
     description: example:
@@ -17,7 +18,9 @@ in
 
     package = mkOption {
       type = types.package;
-      default = pkgs.xmpp-agent or self.packages.${pkgs.stdenv.hostPlatform.system}.xmpp-agent;
+      default =
+        pkgs.xmpp-agent or self.packages.${pkgs.stdenv.hostPlatform.system}.xmpp-agent
+          or (throw "${messages.noPackage "xmpp-agent" pkgs.stdenv.hostPlatform.system}; set services.xmpp-agent.package");
       defaultText = lib.literalExpression "pkgs.xmpp-agent or xmpp-agent-tools.packages.\${system}.xmpp-agent";
       description = "The xmpp-agent package.";
     };

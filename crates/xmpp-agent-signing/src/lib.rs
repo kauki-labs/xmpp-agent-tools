@@ -359,7 +359,9 @@ pub fn check_fresh(
     }
 }
 
-/// The memory of the signatures that were accepted, so a signed prompt cannot be pasted again within its window.
+/// The memory of the signatures that were accepted, so a signed prompt cannot be pasted again within its window. The limit is per
+/// sender: one signer cannot fill the memory and lock the others out. `admit` is called for a sender whose signature was verified
+/// against a configured key, so the senders are the configured keys and the memory is at most their number times the limit.
 #[derive(Debug)]
 pub struct Replay {
     max: usize,
@@ -369,7 +371,7 @@ pub struct Replay {
 }
 
 impl Replay {
-    /// A memory of at most `max` signatures.
+    /// A memory of at most `max` signatures per sender.
     pub fn new(max: usize) -> Self {
         Self {
             max,
@@ -379,7 +381,7 @@ impl Replay {
     }
 
     /// Accept a signed message from `jid` once. It is remembered until `created + window` seconds, the time after which the
-    /// freshness check refuses it anyway. A full memory refuses, so nothing is accepted without a record.
+    /// freshness check refuses it anyway. A sender whose memory is full is refused, so nothing is accepted without a record.
     pub fn admit(
         &mut self,
         jid: &str,
@@ -396,7 +398,13 @@ impl Replay {
         if self.seen.contains_key(&key) {
             return Err(Refusal::Replayed);
         }
-        if self.seen.len() >= self.max {
+        if self
+            .seen
+            .keys()
+            .filter(|(sender, ..)| sender == jid)
+            .count()
+            >= self.max
+        {
             return Err(Refusal::TooMany);
         }
         self.seen.insert(key, signed.created.saturating_add(window));

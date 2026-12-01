@@ -7,6 +7,7 @@
   ...
 }:
 let
+  messages = import ./messages.nix;
   cfg = config.services.xmpp-agent-rights;
   inherit (lib) mkOption mkEnableOption types;
 in
@@ -17,7 +18,8 @@ in
     package = mkOption {
       type = types.package;
       default =
-        pkgs.xmpp-agent-rights or self.packages.${pkgs.stdenv.hostPlatform.system}.xmpp-agent-rights;
+        pkgs.xmpp-agent-rights or self.packages.${pkgs.stdenv.hostPlatform.system}.xmpp-agent-rights
+          or (throw "${messages.noPackage "xmpp-agent-rights" pkgs.stdenv.hostPlatform.system}; set services.xmpp-agent-rights.package");
       defaultText = lib.literalExpression "pkgs.xmpp-agent-rights or xmpp-agent-tools.packages.\${system}.xmpp-agent-rights";
       description = "The service package.";
     };

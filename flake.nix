@@ -15,6 +15,14 @@
 
   outputs =
     inputs@{ flake-parts, ... }:
+    let
+      # A stable key: a host that imports the default module and a single module (or the default twice) sees one module, not two
+      # declarations of the same options.
+      withKey = key: module: {
+        inherit key;
+        imports = [ module ];
+      };
+    in
     flake-parts.lib.mkFlake { inherit inputs; } {
       systems = [
         "x86_64-linux"
@@ -25,23 +33,51 @@
       imports = [ inputs.treefmt-nix.flakeModule ];
 
       # The NixOS module of the rights service. It runs nothing by itself: a host enables it.
-      flake.nixosModules.xmpp-agent-rights = import ./nix/rights-module.nix { inherit (inputs) self; };
+      flake.nixosModules.xmpp-agent-rights = withKey "xmpp-agent-tools/nixosModules.xmpp-agent-rights" (
+        import ./nix/rights-module.nix { inherit (inputs) self; }
+      );
 
       # The NixOS module of the agent. It runs nothing by itself: a host enables it.
-      flake.nixosModules.xmpp-agent = import ./nix/agent-module.nix { inherit (inputs) self; };
+      flake.nixosModules.xmpp-agent = withKey "xmpp-agent-tools/nixosModules.xmpp-agent" (
+        import ./nix/agent-module.nix { inherit (inputs) self; }
+      );
 
       # The nix-darwin module of the agent: a launchd user agent. It runs nothing by itself: a host enables it.
-      flake.darwinModules.xmpp-agent = import ./nix/agent-darwin-module.nix { inherit (inputs) self; };
+      flake.darwinModules.xmpp-agent = withKey "xmpp-agent-tools/darwinModules.xmpp-agent" (
+        import ./nix/agent-darwin-module.nix { inherit (inputs) self; }
+      );
+
+      # One import for a host: every module of the platform. The individual modules stay exported.
+      flake.nixosModules.default.imports = [
+        inputs.self.nixosModules.xmpp-agent
+        inputs.self.nixosModules.xmpp-agent-rights
+      ];
+      flake.darwinModules.default.imports = [ inputs.self.darwinModules.xmpp-agent ];
 
       # Adds the three packages to a consumer's pkgs, built for its own platform. The consumer's nixpkgs is not changed or followed.
       flake.overlays.default =
         final: _prev:
         let
-          packages = inputs.self.packages.${final.stdenv.hostPlatform.system};
+          system = final.stdenv.hostPlatform.system;
+          # The attribute names must not depend on `final`: a lookup of `pkgs.xmpp-agent` would loop. On a platform outside `systems`
+          # the packages themselves fail, with a message that names it.
+          package =
+            name:
+            inputs.self.packages.${system}.${name}
+              or (throw ((import ./nix/messages.nix).noPackage name system));
         in
-        {
-          inherit (packages) xmpp-agent xmpp-agent-provision xmpp-agent-rights;
-        };
+        builtins.listToAttrs (
+          map
+            (name: {
+              inherit name;
+              value = package name;
+            })
+            [
+              "xmpp-agent"
+              "xmpp-agent-provision"
+              "xmpp-agent-rights"
+            ]
+        );
 
       perSystem =
         {
@@ -92,6 +128,13 @@
               inherit inputs pkgs;
               package = xat.agentPackage;
               module = inputs.self.darwinModules.xmpp-agent or null;
+              defaultModule = inputs.self.darwinModules.default or null;
+            }
+            // import ./nix/default-modules-check.nix {
+              inherit inputs pkgs;
+              module = inputs.self.nixosModules.default or null;
+              agentModule = inputs.self.nixosModules.xmpp-agent;
+              rightsModule = inputs.self.nixosModules.xmpp-agent-rights;
             }
             // import ./nix/overlay-check.nix {
               inherit inputs pkgs;
