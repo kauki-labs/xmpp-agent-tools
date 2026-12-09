@@ -4,26 +4,26 @@ The flake exports the binaries, the modules for NixOS, nix-darwin and home-manag
 render `agent.toml` from typed options and share one option set (`nix/agent-options.nix`), so they cannot drift.
 
 Every output is in this table. The flake check `outputs-shape` fails when an output is missing from it, or listed and not exported, and
-when a system is missing from a per-system output. `<system>` is `x86_64-linux`, `aarch64-linux`, `x86_64-darwin` or `aarch64-darwin`.
+when a system is missing from a per-system output. `<system>` is `x86_64-linux`, `aarch64-linux` or `aarch64-darwin`.
 
 | Output | What | Platforms |
 | --- | --- | --- |
-| `packages.<system>.xmpp-agent` | The `xmpp-agent` binary. `nix run .#xmpp-agent -- --config agent.toml`. | All four systems |
-| `packages.<system>.xmpp-agent-provision` | The `xmpp-agent-provision` binary (creates bot accounts). | All four systems |
-| `packages.<system>.xmpp-agent-rights` | The rights service binary. | All four systems |
-| `packages.<system>.default` | The `xmpp-agent-tools` workspace build. | All four systems |
-| `overlays.default` | Adds `pkgs.xmpp-agent`, `pkgs.xmpp-agent-provision` and `pkgs.xmpp-agent-rights` to your `pkgs`, built for its platform. | Any `pkgs` on the four systems |
+| `packages.<system>.xmpp-agent` | The `xmpp-agent` binary. `nix run .#xmpp-agent -- --config agent.toml`. | All three systems |
+| `packages.<system>.xmpp-agent-provision` | The `xmpp-agent-provision` binary (creates bot accounts). | All three systems |
+| `packages.<system>.xmpp-agent-rights` | The rights service binary. | All three systems |
+| `packages.<system>.default` | The `xmpp-agent-tools` workspace build. | All three systems |
+| `overlays.default` | Adds `pkgs.xmpp-agent`, `pkgs.xmpp-agent-provision` and `pkgs.xmpp-agent-rights` to your `pkgs`, built for its platform. | Any `pkgs` on the three systems |
 | `nixosModules.default`, `darwinModules.default` | One import for a host: the agent and the rights service on NixOS, the agent on macOS. The modules below stay exported one by one. | NixOS, nix-darwin |
 | `nixosModules.xmpp-agent` | A hardened systemd unit. The password is a systemd credential. | NixOS (Linux) |
 | `nixosModules.xmpp-agent-rights` | The rights service as a systemd unit. | NixOS (Linux) |
 | `darwinModules.xmpp-agent` | A launchd user agent. The plist holds paths only. | nix-darwin (macOS) |
 | `homeManagerModules.xmpp-agent` | One agent for one user: a systemd user unit on Linux, a launchd agent on macOS. Same options, same `agent.toml`. | home-manager on Linux and macOS |
 | `lib.mkAgentConfig`, `lib.agentOptions` | The module's options and its `agent.toml`, as functions, for a consumer that builds its own unit. | Any `pkgs` |
-| `templates.default` | A starting flake with a NixOS host and a nix-darwin host that run the agent, with placeholder values. | NixOS x86_64, nix-darwin aarch64 or x86_64 |
-| `apps.<system>.audit` | `nix run .#audit`: cargo audit against a fresh clone of the RustSec database. | All four systems |
-| `devShells.<system>.default` | The development shell of this repository. | All four systems |
-| `checks.<system>.<name>` | Every check of the flake, built by `nix flake check`. | All four systems |
-| `formatter.<system>` | `nix fmt`, the repository's formatter. | All four systems |
+| `templates.default` | A starting flake with a NixOS host and a nix-darwin host that run the agent, with placeholder values. | NixOS x86_64, nix-darwin aarch64 |
+| `apps.<system>.audit` | `nix run .#audit`: cargo audit against a fresh clone of the RustSec database. | All three systems |
+| `devShells.<system>.default` | The development shell of this repository. | All three systems |
+| `checks.<system>.<name>` | Every check of the flake, built by `nix flake check`. | All three systems |
+| `formatter.<system>` | `nix fmt`, the repository's formatter. | All three systems |
 
 With the overlay (`nixpkgs.overlays = [ inputs.xmpp-agent-tools.overlays.default ];`) you can write
 `environment.systemPackages = [ pkgs.xmpp-agent ];`. Your `nixpkgs` stays yours: the flake does not need to follow it. The modules take
@@ -32,9 +32,9 @@ otherwise, so the overlay is optional.
 
 The overlay packages are built from this flake's pinned `nixpkgs`, not from yours: your overlays and your `nixpkgs` version do not change
 them. To build everything from one `nixpkgs`, make the input follow it: `inputs.xmpp-agent-tools.inputs.nixpkgs.follows = "nixpkgs";`.
-On a platform outside the four systems above, using an overlay package fails with a message that names the platform.
+On a platform outside the three systems above, using an overlay package fails with a message that names the platform.
 
-The packages build for `x86_64-linux`, `aarch64-linux`, `x86_64-darwin` and `aarch64-darwin`.
+The packages build for `x86_64-linux`, `aarch64-linux` and `aarch64-darwin`.
 
 The home-manager module needs no root and no system module: `imports = [ inputs.xmpp-agent-tools.homeManagerModules.xmpp-agent ];`, then
 `services.xmpp-agent = { enable = true; jid = ...; passwordFile = "/home/user/.config/xmpp-agent/password"; cwd = ...; };`. It takes
@@ -49,7 +49,7 @@ option: it is a path outside the store, and the file holds the path, never the s
 
 To start from a working host, run `nix flake init -t github:kauki-labs/xmpp-agent-tools` in an empty directory, then replace the
 `example.org` values, the password file paths and (on NixOS) the boot and file system placeholders. The flake's own checks evaluate the
-template, so it follows the modules. nixpkgs and nix-darwin must be on the same release (the template uses `nixos-26.11` and `nix-darwin-26.11`): move both together. The macOS host is `aarch64-darwin`; change `system` on an Intel Mac.
+template, so it follows the modules. nixpkgs and nix-darwin must be on the same release (the template uses `nixos-unstable` and `nix-darwin` `master`): move both together. The macOS host is `aarch64-darwin`; change `system` on an Intel Mac.
 
 ## Secrets
 
