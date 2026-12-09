@@ -85,7 +85,7 @@ in
 
     # Unit tests with branch coverage and a floor of 90%.
     py-tests = pythonCheck "py-tests" [ ] ''
-      PYTHONPATH=src python -m coverage run --branch --source=src -m unittest discover -s tests -t .
+      PYTHONPATH=ci python -m coverage run --branch --source=ci -m unittest discover -s tests -t .
       python -m coverage report -m --fail-under=90
     '';
     # Every one-line mutation must fail the tests.
