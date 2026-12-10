@@ -6,7 +6,6 @@ let
   systems = [
     "aarch64-darwin"
     "aarch64-linux"
-    "x86_64-darwin"
     "x86_64-linux"
   ];
   names = set: lib.sort lib.lessThan (builtins.attrNames set);
@@ -96,17 +95,17 @@ let
     ++ lib.concatLists (lib.mapAttrsToList (set: expected: map (n: "${set}.${n}") expected) flat);
   # The platforms the table must give for each row, by row name. The check compares the cell, so a row that claims more or less than this
   # fails; an output added to the flake needs its platform stated here as well as in the table.
-  fourSystems = "All four systems";
+  threeSystems = "All three systems";
   platformOf = {
-    "packages.<system>.xmpp-agent" = fourSystems;
-    "packages.<system>.xmpp-agent-provision" = fourSystems;
-    "packages.<system>.xmpp-agent-rights" = fourSystems;
-    "packages.<system>.default" = fourSystems;
-    "apps.<system>.audit" = fourSystems;
-    "devShells.<system>.default" = fourSystems;
-    "checks.<system>.<name>" = fourSystems;
-    "formatter.<system>" = fourSystems;
-    "overlays.default" = "Any `pkgs` on the four systems";
+    "packages.<system>.xmpp-agent" = threeSystems;
+    "packages.<system>.xmpp-agent-provision" = threeSystems;
+    "packages.<system>.xmpp-agent-rights" = threeSystems;
+    "packages.<system>.default" = threeSystems;
+    "apps.<system>.audit" = threeSystems;
+    "devShells.<system>.default" = threeSystems;
+    "checks.<system>.<name>" = threeSystems;
+    "formatter.<system>" = threeSystems;
+    "overlays.default" = "Any `pkgs` on the three systems";
     "nixosModules.default" = "NixOS, nix-darwin";
     "darwinModules.default" = "NixOS, nix-darwin";
     "nixosModules.xmpp-agent" = "NixOS (Linux)";
@@ -115,7 +114,7 @@ let
     "homeManagerModules.xmpp-agent" = "home-manager on Linux and macOS";
     "lib.agentOptions" = "Any `pkgs`";
     "lib.mkAgentConfig" = "Any `pkgs`";
-    "templates.default" = "NixOS x86_64, nix-darwin aarch64 or x86_64";
+    "templates.default" = "NixOS x86_64, nix-darwin aarch64";
   };
   docLines = lib.splitString "\n" (builtins.readFile ../docs/nix.md);
   # Rows of the first table: `| Output | What | Platforms |`, then `| ... | ... | ... |`.

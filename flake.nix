@@ -9,7 +9,8 @@
     treefmt-nix.url = "github:numtide/treefmt-nix";
     # Used by the template check only: no output of this flake needs it.
     # nix-darwin must be on the branch of the nixpkgs release it is used with (it refuses a mismatch).
-    nix-darwin.url = "github:nix-darwin/nix-darwin/nix-darwin-26.11";
+    # nixpkgs follows nixos-unstable, so nix-darwin follows master.
+    nix-darwin.url = "github:nix-darwin/nix-darwin/master";
     # Used by the checks only: no output of this flake needs it, and a consumer's own home-manager is not touched.
     home-manager.url = "github:nix-community/home-manager";
 
@@ -34,7 +35,6 @@
       systems = [
         "x86_64-linux"
         "aarch64-linux"
-        "x86_64-darwin"
         "aarch64-darwin"
       ];
       imports = [ inputs.treefmt-nix.flakeModule ];
