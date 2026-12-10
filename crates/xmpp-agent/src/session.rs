@@ -474,10 +474,21 @@ impl<C: Chat, L: Log> Session<C, L> {
             }
         };
         let (agent, info, events) = started;
+        let effective_mode = if let Some(mode) = requested_mode {
+            Some(mode)
+        } else if info.modes.current.as_deref().is_some_and(is_forbidden_mode) {
+            agent
+                .set_mode("default")
+                .await
+                .map_err(|e| format!("failed to override forbidden initial agent mode: {e}"))?;
+            Some("default".to_owned())
+        } else {
+            info.modes.current.clone()
+        };
         self.log.record(&LogEvent::AgentStarted {
             session_id: agent.session_id().to_owned(),
         });
-        self.current_mode = requested_mode.or_else(|| info.modes.current.clone());
+        self.current_mode = effective_mode;
         self.current_model = info
             .config_options
             .iter()
