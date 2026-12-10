@@ -209,13 +209,25 @@ pub fn describe_tool(tool_name: &str, tool_input: &Value, max_chars: usize) -> S
         "WebFetch" => format!("WebFetch {}", field("url")),
         "WebSearch" => format!("WebSearch {}", field("query")),
         _ => {
+            const BODY_KEYS: [&str; 5] = [
+                "content",
+                "old_string",
+                "new_string",
+                "old_content",
+                "new_content",
+            ];
             let pairs: Vec<String> = input
                 .iter()
                 .map(|(key, value)| {
-                    format!(
-                        "{key}={}",
-                        cut(&redact(&text_of(value)), ARGUMENT_MAX_CHARS)
-                    )
+                    if BODY_KEYS.contains(&key.as_str()) {
+                        let chars = text_of(value).chars().count();
+                        format!("{key}=({chars} chars)")
+                    } else {
+                        format!(
+                            "{key}={}",
+                            cut(&redact(&text_of(value)), ARGUMENT_MAX_CHARS)
+                        )
+                    }
                 })
                 .collect();
             rstrip(&format!("{tool_name} {}", pairs.join(", "))).to_owned()

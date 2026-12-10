@@ -3,7 +3,7 @@
 use serde_json::Value;
 use xmpp_agent_acp::PermOption;
 use xmpp_agent_client::router::{Reason, Rejected};
-use xmpp_agent_common::redact::{describe_tool, redact};
+use xmpp_agent_common::redact::redact;
 
 use crate::split::{MAX_MESSAGE_CHARS, split_message};
 
@@ -14,31 +14,88 @@ pub const TOOL_LINE_MAX_CHARS: usize = 200;
 pub const TURN_ERROR_MAX_CHARS: usize = 200;
 
 /// The help text of `/help`.
-pub const HELP: &str = "Commands: /new starts a fresh session, /stop cancels the turn, /status shows the state, /help shows this. Other /commands go to the agent when it has them.";
+pub const HELP: &str = "Commands: /new starts a fresh session, /resume <id> loads a session, /mode [id] shows or switches mode, /model [id] shows or switches model, /stop cancels the turn, /status shows the state, /help shows this. Other /commands go to the agent when it has them.";
 
-/// One short line for a tool call: the redacted description, never the tool's output.
-///
-/// Only a Claude Code tool name (`Bash`, `Write`...) gets its input described. An ACP title ("Run ls", "Write /home/user/a.txt") is
-/// shown as the title alone: for any other tool the input has no known safe fields, so none of its values are printed.
-pub fn tool_line(title: &str, raw_input: &Value) -> String {
-    const KNOWN: [&str; 10] = [
-        "Bash",
-        "Write",
-        "Edit",
-        "MultiEdit",
-        "NotebookEdit",
-        "Read",
-        "Glob",
-        "Grep",
-        "WebFetch",
-        "WebSearch",
-    ];
-    let described = if KNOWN.contains(&title) {
-        describe_tool(title, raw_input, TOOL_LINE_MAX_CHARS)
-    } else {
-        redact(title).chars().take(TOOL_LINE_MAX_CHARS).collect()
+/// One short line for a tool call: formatted generically from ACP `kind`, `title`, and safe redacted fields of `raw_input`.
+/// Never prints file contents, edit diffs, or tool output.
+pub fn tool_line(kind: &str, title: &str, raw_input: &Value) -> String {
+    let base = title.trim();
+    let mut detail = String::new();
+    if let Some(obj) = raw_input.as_object() {
+        let str_field = |k: &str| {
+            obj.get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        };
+        match kind {
+            "execute" => {
+                if let Some(cmd) = str_field("command")
+                    && !base.contains(cmd)
+                {
+                    detail = cmd.to_owned();
+                }
+            }
+            "edit" => {
+                if let Some(path) = str_field("file_path").or_else(|| str_field("path"))
+                    && !base.contains(path)
+                {
+                    detail = path.to_owned();
+                }
+                if let Some(content) = str_field("content") {
+                    let count = content.chars().count();
+                    if detail.is_empty() {
+                        detail = format!("({count} chars)");
+                    } else {
+                        detail.push_str(&format!(" ({count} chars)"));
+                    }
+                }
+            }
+            "read" | "delete" | "move" => {
+                if let Some(path) = str_field("file_path").or_else(|| str_field("path"))
+                    && !base.contains(path)
+                {
+                    detail = path.to_owned();
+                }
+            }
+            "search" => {
+                if let Some(pattern) = str_field("pattern").or_else(|| str_field("query"))
+                    && !base.contains(pattern)
+                {
+                    if let Some(path) = str_field("path") {
+                        detail = format!("{pattern} in {path}");
+                    } else {
+                        detail = pattern.to_owned();
+                    }
+                }
+            }
+            "fetch" => {
+                if let Some(url) = str_field("url")
+                    && !base.contains(url)
+                {
+                    detail = url.to_owned();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let combined = match (base.is_empty(), detail.is_empty()) {
+        (true, true) => {
+            if kind.trim().is_empty() {
+                "tool".to_owned()
+            } else {
+                kind.trim().to_owned()
+            }
+        }
+        (true, false) => format!("{kind}: {detail}"),
+        (false, true) => base.to_owned(),
+        (false, false) => format!("{base}: {detail}"),
     };
-    format!("tool: {}", described.replace(['\n', '\r'], " "))
+
+    let redacted = redact(&combined);
+    let cut: String = redacted.chars().take(TOOL_LINE_MAX_CHARS).collect();
+    format!("tool: {}", cut.replace(['\n', '\r'], " "))
 }
 
 /// The messages that end a turn: the agent's text split for chat, or a short note when the turn said nothing.
@@ -85,18 +142,6 @@ pub fn display_tool(title: &str) -> String {
     }
 }
 
-/// Make the broker's approval texts true for this loop, which never remembers a call: option 2 allows once.
-pub fn honest_approval_text(text: &str) -> String {
-    text.replace(
-        "2 to allow this exact call again in this session",
-        "2 to allow once, like 1 (this version does not remember calls)",
-    )
-    .replace(
-        ", and the same call again in this session",
-        ", once (this version does not remember calls)",
-    )
-}
-
 /// The prompt sent to the agent after an approval timed out, so it can continue with independent work.
 pub fn blocked_prompt(tool: &str) -> String {
     format!(
@@ -136,22 +181,42 @@ pub fn rejection_text(rejected: &Rejected) -> Option<String> {
     }
 }
 
+/// Snapshot of loop state rendered for `/status`.
+#[derive(Debug, Clone, Copy)]
+pub struct StatusInfo<'a> {
+    pub running: bool,
+    pub busy: bool,
+    pub session_id: Option<&'a str>,
+    pub pending_approvals: usize,
+    pub harness: &'a str,
+    pub chat_surface: &'a str,
+    pub mode: Option<&'a str>,
+    pub model: Option<&'a str>,
+}
+
 /// The text of `/status`.
-pub fn status_text(
-    running: bool,
-    busy: bool,
-    session_id: Option<&str>,
-    pending_approvals: usize,
-) -> String {
-    let state = match (running, busy) {
+pub fn status_text(info: StatusInfo<'_>) -> String {
+    let state = match (info.running, info.busy) {
         (false, _) => "stopped. Send /new to start a new session".to_owned(),
         (true, true) => "running, busy".to_owned(),
         (true, false) => "running, idle".to_owned(),
     };
-    let session = session_id
+    let session = info
+        .session_id
         .map(|id| format!(" Session: {id}."))
         .unwrap_or_default();
-    format!("Agent: {state}.{session} Approvals waiting: {pending_approvals}.")
+    let mode = info
+        .mode
+        .map(|m| format!(" Mode: {m}."))
+        .unwrap_or_default();
+    let model = info
+        .model
+        .map(|m| format!(" Model: {m}."))
+        .unwrap_or_default();
+    format!(
+        "Agent: {state}. Harness: {}. Surface: {}.{session}{mode}{model} Approvals waiting: {}.",
+        info.harness, info.chat_surface, info.pending_approvals
+    )
 }
 
 #[cfg(test)]
@@ -179,8 +244,8 @@ mod text {
     }
 
     #[test]
-    fn tool_line_should_show_the_tool_and_its_input_in_one_line() {
-        let line = tool_line("Bash", &json!({"command": "ls -la"}));
+    fn tool_line_should_show_execute_title_and_command_in_one_line() {
+        let line = tool_line("execute", "Run shell", &json!({"command": "ls -la"}));
         assert!(line.starts_with("tool: "), "{line}");
         assert!(line.contains("ls -la"), "{line}");
         assert!(!line.contains('\n'), "{line}");
@@ -189,7 +254,8 @@ mod text {
     #[test]
     fn tool_line_should_redact_a_secret_in_the_input() {
         let line = tool_line(
-            "Bash",
+            "execute",
+            "Run curl",
             &json!({"command": "curl -H 'Authorization: Bearer abcdef0123456789xyz' https://example.org"}),
         );
         assert!(!line.contains("abcdef0123456789xyz"), "{line}");
@@ -197,7 +263,7 @@ mod text {
 
     #[test]
     fn tool_line_should_cut_a_long_input() {
-        let line = tool_line("Bash", &json!({"command": "x".repeat(2000)}));
+        let line = tool_line("execute", "Run", &json!({"command": "x".repeat(2000)}));
         assert!(
             line.chars().count() <= TOOL_LINE_MAX_CHARS + "tool: ".len(),
             "{}",
@@ -206,36 +272,31 @@ mod text {
     }
 
     #[test]
-    fn tool_line_should_show_only_the_title_when_the_tool_is_an_acp_title() {
+    fn tool_line_should_not_show_file_content_when_the_tool_edits_a_file() {
         let line = tool_line(
+            "edit",
             "Write /home/user/a.txt",
             &json!({"file_path": "/home/user/a.txt", "content": "top secret body", "old_string": "also secret"}),
         );
-        assert_eq!(line, "tool: Write /home/user/a.txt");
+        assert!(line.contains("Write /home/user/a.txt"), "{line}");
+        assert!(!line.contains("top secret body"), "{line}");
+        assert!(!line.contains("also secret"), "{line}");
     }
 
     #[test]
-    fn tool_line_should_redact_and_cut_the_title_when_the_title_is_unknown() {
+    fn tool_line_should_redact_and_cut_the_title_when_the_kind_is_other() {
         let title = format!(
             "Run curl -H 'Authorization: Bearer abcdef0123456789xyz' {}",
             "x".repeat(2000)
         );
-        let line = tool_line(&title, &json!({}));
+        let line = tool_line("other", &title, &json!({"secret": "should-not-print"}));
         assert!(!line.contains("abcdef0123456789xyz"), "{line}");
+        assert!(!line.contains("should-not-print"), "{line}");
         assert!(
             line.chars().count() <= TOOL_LINE_MAX_CHARS + "tool: ".len(),
             "{}",
             line.chars().count()
         );
-    }
-
-    #[test]
-    fn tool_line_should_not_show_file_content_when_the_tool_writes_a_file() {
-        let line = tool_line(
-            "Write",
-            &json!({"file_path": "/home/user/a.txt", "content": "top secret body"}),
-        );
-        assert!(!line.contains("top secret body"), "{line}");
     }
 
     #[test]
@@ -316,34 +377,6 @@ mod text {
     }
 
     #[test]
-    fn honest_approval_text_should_say_option_2_allows_once() {
-        let broker = "Approval #a1: touch a.txt\nReply 1 to allow once, 2 to allow this exact call again in this session, 3 to deny, or 4 and a note to deny with a reason. It is denied after 10 min without an answer.";
-        let text = honest_approval_text(broker);
-        assert!(!text.contains("again in this session"), "{text}");
-        assert!(
-            text.contains("2 to allow once")
-                && text.contains("touch a.txt")
-                && text.contains("3 to deny"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn honest_approval_text_should_correct_the_notice_of_answer_2() {
-        let text = honest_approval_text("Allowed #a1, and the same call again in this session.");
-        assert!(!text.contains("again in this session"), "{text}");
-        assert!(
-            text.contains("Allowed #a1") && text.contains("once"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn honest_approval_text_should_leave_other_text_alone() {
-        assert_eq!(honest_approval_text("Denied #a1."), "Denied #a1.");
-    }
-
-    #[test]
     fn pick_option_should_never_answer_with_the_opposite_kind() {
         let only_allow = vec![option("ao", "allow_once"), option("aa", "allow_always")];
         assert_eq!(pick_option(&only_allow, false), None);
@@ -413,17 +446,48 @@ mod text {
 
     #[test]
     fn status_text_should_report_the_state() {
-        let text = status_text(true, false, Some("fake-1"), 2);
+        let text = status_text(StatusInfo {
+            running: true,
+            busy: false,
+            session_id: Some("fake-1"),
+            pending_approvals: 2,
+            harness: "generic",
+            chat_surface: "wrapper",
+            mode: Some("plan"),
+            model: Some("sonnet"),
+        });
         assert!(
             text.contains("running")
                 && text.contains("idle")
                 && text.contains("fake-1")
+                && text.contains("generic")
+                && text.contains("wrapper")
+                && text.contains("plan")
+                && text.contains("sonnet")
                 && text.contains('2'),
             "{text}"
         );
-        let busy = status_text(true, true, Some("fake-1"), 0);
+        let busy = status_text(StatusInfo {
+            running: true,
+            busy: true,
+            session_id: Some("fake-1"),
+            pending_approvals: 0,
+            harness: "stdio",
+            chat_surface: "full",
+            mode: None,
+            model: None,
+        });
         assert!(busy.contains("busy"), "{busy}");
-        let stopped = status_text(false, false, None, 0);
+        let stopped = status_text(StatusInfo {
+            running: false,
+            busy: false,
+            session_id: None,
+            pending_approvals: 0,
+            harness: "stdio",
+            chat_surface: "full",
+            mode: None,
+            model: None,
+        });
         assert!(
             stopped.contains("stopped") && stopped.contains("/new"),
             "{stopped}"
@@ -432,7 +496,9 @@ mod text {
 
     #[test]
     fn help_should_list_the_commands_of_this_version() {
-        for command in ["/new", "/stop", "/status", "/help"] {
+        for command in [
+            "/new", "/resume", "/mode", "/model", "/stop", "/status", "/help",
+        ] {
             assert!(HELP.contains(command), "{command}");
         }
     }

@@ -1,7 +1,6 @@
 # The session loop (DM mode and room mode)
 
-`xmpp-agent` connects a human on XMPP to one coding agent over ACP. Rooms, files, edits, reactions, history, mode switching and OMEMO
-are out of scope for this version.
+`xmpp-agent` connects a human on XMPP to one coding agent over the official Agent Client Protocol (`agent-client-protocol`). It supports both interactive pairing (`chat_surface = "full"`) and quiet human-mimicking org workers (`chat_surface = "wrapper"` with the `comms` MCP server). Files, edits, reactions, history and OMEMO are out of scope for this version.
 
 ## Run
 
@@ -25,15 +24,17 @@ refused. The password comes from `XAT_PASSWORD`, or from the file named by `pass
 | `jid` (bare) | `XAT_JID` | required |
 | `password_file` | `XAT_PASSWORD`, `XAT_PASSWORD_FILE` | required |
 | `server_host`, `server_port` | | SRV lookup of the JID's domain; port 5223 when only a host is set |
-| `agent_command`, `agent_args` | | `claude-agent-acp`, none |
-| `entrypoint` | | `sandy`: the value of `CLAUDE_CODE_ENTRYPOINT` in the agent's environment |
+| `agent_command`, `agent_args` | | `claude-agent-acp`, none (shorthand for `[harness]` `command`/`args`) |
+| `[harness]` (`name`, `transport`, `connect`, `command`, `args`, `env`, `auth_method`, `default_mode`, `blocked_commands`) | `XAT_HARNESS_CONNECT` | `transport = "stdio"`. Supports `stdio`, `unix` (`unix:///path`), and `tcp` (`tcp://host:port`) streams. `env` is passed verbatim to stdio harnesses (never `XAT_PASSWORD` / `XAT_PASSWORD_FILE`). `default_mode` refuses `bypassPermissions`, `auto`, and `dontAsk` |
+| `chat_surface` (`full`, `wrapper`) | `XAT_CHAT_SURFACE` | `full`. `wrapper` silences routine tool calls and background prose from XMPP and injects the `comms` MCP server (`ask_advisor`, `escalate`, `discuss`) |
+| `[wrapper]` (`escalation_target`, `advisors`, `ask_timeout_secs`, `max_posts_per_min`) | `XAT_WRAPPER_ESCALATION_TARGET`, `XAT_WRAPPER_ADVISORS`, `XAT_WRAPPER_ASK_TIMEOUT_SECS`, `XAT_WRAPPER_MAX_POSTS_PER_MIN` | none, `[]`, `300` (1..3600), `6` (1..600) |
 | `cwd` | `XAT_CWD` | `.` |
 | `allowed` (bare JIDs) | `XAT_ALLOWED` (comma or space separated) | required |
 | `approvers` (bare JIDs, not empty) | `XAT_APPROVERS` | the allowed JIDs. An approver need not be allowed: they can only answer approvals |
 | `approval_timeout_secs` | `XAT_APPROVAL_TIMEOUT_SECS` | 600, from 1 to 86400 |
 | `agent_start_timeout_secs` | | 60, from 1 to 600: the time the agent has to open a session, at start and on `/new` |
 | `log_path` | `XAT_LOG_PATH` | no log |
-| `mode` | `XAT_MODE` | `default`. One of `default`, `acceptEdits`, `plan`; `bypassPermissions` and `auto` are refused because the approvals cannot gate them. Carried in the settings: the session does not set it yet |
+| `mode` | `XAT_MODE` | `default`. One of `default`, `acceptEdits`, `plan`; `bypassPermissions`, `auto` and `dontAsk` are refused because approvals cannot gate them. Applied via ACP `session/set_mode` on start and switchable live with `/mode <id>` |
 | `control_room` (bare `org_` room JID, same rule as the rights service) | `XAT_CONTROL_ROOM` | none. Validated and carried; nothing reads it yet |
 | `capabilities` (list of `rooms`, `directory`) | `XAT_CAPABILITIES` (comma or space separated, the variable `xmpp-agent-rooms` reads too) | none. An unknown name is refused. Each one adds an MCP server to the agent's session (see below) |
 | `[directory]` `document` | `XAT_DIRECTORY_DOCUMENT` | none; required by the `directory` capability |
@@ -43,25 +44,16 @@ refused. The password comes from `XAT_PASSWORD`, or from the file named by `pass
 
 Unknown keys are refused at every level, `[directory]` and `[rooms]` included. `--check-config` validates all of them and exits 2 when one is bad.
 
-**MCP servers.** `xmpp_agent::launch::mcp_servers` turns the capabilities into the entries of an ACP `session/new` `mcpServers`: `directory` runs this binary as `xmpp-agent mcp --directory <document>`; `rooms` runs `xmpp-agent-rooms --config <config> --capabilities rooms mcp`, so the rights URL and token stay in the rooms config file. No entry has an environment, and none carries a secret. The function exists and is tested; the ACP crate does not pass `mcpServers` to `session/new` yet (issue to follow), so a session does not start them.
+**MCP servers.** `xmpp_agent::launch::mcp_servers_with_comms` turns the capabilities (and `wrapper` mode) into ACP `session/new` `mcpServers`: `directory` runs `xmpp-agent mcp --directory <document>`; `rooms` runs `xmpp-agent-rooms --config <config> --capabilities rooms mcp`; `wrapper` mode adds `comms` running `xmpp-agent comms-mcp --socket <path>` backed by a `0700`-scoped host Unix domain socket. No entry has an environment, and none carries a secret.
 
 ## Behaviour
 
-- A message from a JID that is not allowed is ignored and logged. From an allowed JID it goes through the router: a prompt goes to
-  the agent, `/stop` cancels the turn, `/new` starts a fresh session, `/status` and `/help` answer locally, a command the agent lists
+- A message from a JID that is not allowed (or an advisor answering a pending `ask_advisor`) is ignored and logged. From an allowed JID it goes through the router: a prompt goes to
+  the agent, `/stop` cancels the turn, `/new` starts a fresh session, `/resume <id>` loads an existing ACP session, `/mode [id]` shows or switches permission mode (refusing `bypassPermissions`, `auto`, `dontAsk`), `/model [id]` switches the `model` config option, `/status` and `/help` answer locally, a command the agent lists
   goes to it as text, anything else gets a one-line reply.
-- The agent's text arrives as one message per turn, split at 3000 characters on a line boundary, plus one line per tool call. The line is the tool's title, redacted and cut; the tool's input is not
-  shown, except for the Claude Code tool names (`Bash`, `Write`...), whose input is described without file content.
-  Tool output and thoughts are never sent. The output of a turn goes to the human who sent that prompt, also when two allowed humans
-  queue prompts. A typing indication runs while the agent works.
-- A permission request goes to the approvers with numbered options. Only an approver's real bare JID answers; the broker's grammar
-  also takes plain "yes", "ok" or "no" from an approver while a request waits. `/stop` cancels a waiting request and answers the agent
-  "cancelled", and so does a request that arrives after the `/stop` while the turn is still ending. A timeout denies it, and
-  a queued prompt tells the agent the step is blocked on a human so it can do independent work (docs/experiments.md E15). Answer 4 with a
-  note passes the note to the agent only when the approver is also in `allowed`.
-- Answer 2 ("allow this exact call again") behaves as allow once, and the chat says so: the ACP permission event carries no raw input,
-  so the loop cannot tell that a later call is the same one. The loop answers "allow once" only; an agent that offers no such option
-  gets "cancelled".
+- In `full` mode, the agent's text arrives as one message per turn, split at 3000 characters on a line boundary, plus one line per tool call formatted generically from ACP `kind`, `title`, and redacted safe `rawInput` fields (never file contents, diffs, tool output, or thoughts).
+- In `wrapper` mode, routine tool calls and automated/background prose stay silent in XMPP (still logged/counted locally). The agent speaks deliberately through the `comms` MCP tools: `ask_advisor(to, context, question)` (allow-listed advisors, bounded timeout returning `silent_timeout`), `escalate(reason, detail)` (`reason` strictly in `spec-gap`, `ambiguity`, `unsolvable`, `blocker`), and `discuss(to, message)`. Approvals, fatal crashes, and direct human replies still surface without tool-call spam.
+- A permission request carries its ACP `rawInput` into the approvals broker. Answer 1 allows once; answer 2 remembers the exact `(tool, rawInput)` call for the session so identical calls auto-allow while different inputs still prompt. Only an approver's real bare JID decides. `/stop` cancels waiting requests; timeouts deny and queue a follow-up prompt; answer 4 with a note passes the note only when the approver is also in `allowed`. The loop answers `allow_once` only; an agent offering no such option gets `cancelled`.
 - The agent runs under `env -u XAT_PASSWORD -u XAT_PASSWORD_FILE`, so it does not inherit the account password. It does inherit the rest
   of the environment.
 - A dead agent is reported once, with the end of its error output (redacted and cut); each allowed human who prompts it is told once that it is not running; prompts wait for `/new`. A reconnect of
@@ -156,6 +148,7 @@ start with exit 1: an agent that was meant to be watched does not run unwatched.
 | `xmppagent_reconnects_total` | counter | none | completed reconnects of the chat connection, once for the process |
 | `xmppagent_acp_exits_total` | counter | `room` | times the agent process ended, for any reason |
 | `xmppagent_busy_sessions` | gauge | `room` | 1 while a turn is open, else 0 (one agent per room) |
+| `xmppagent_comms_calls_total` | counter | `room`, `tool`, `outcome` | wrapper-mode `comms` MCP calls; `tool` is `ask_advisor`, `escalate` or `discuss`, `outcome` is `ok`, `refused`, `timeout` or `rate_limited` |
 
 Labels are bounded. `room` is a room JID from `join_rooms`, as the settings spell it, and is absent in direct-message mode. `reason`
 and `stop_reason` come from closed sets in the code; the stop reason is chosen by the agent, so any text outside the set counts as

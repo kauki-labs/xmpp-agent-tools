@@ -60,7 +60,9 @@ const AUTOJUNK_MIN_LEN: usize = 200;
 const CUTOFF: f64 = 0.6;
 const MAX_SUGGESTIONS: usize = 3;
 
-pub const LOCAL_COMMANDS: [&str; 6] = ["new", "stop", "status", "verbose", "mode", "help"];
+pub const LOCAL_COMMANDS: [&str; 8] = [
+    "new", "stop", "status", "verbose", "mode", "help", "model", "resume",
+];
 
 /// Python's `str.isspace`: Unicode `White_Space` plus U+001C to U+001F.
 fn is_py_space(c: char) -> bool {
@@ -377,6 +379,11 @@ mod tests {
         assert_eq!(r("/help"), local("help", ""));
         assert_eq!(r("/mode plan"), local("mode", "plan"));
         assert_eq!(r("/verbose on"), local("verbose", "on"));
+        assert_eq!(
+            r("/model claude-3-7-sonnet"),
+            local("model", "claude-3-7-sonnet")
+        );
+        assert_eq!(r("/resume sess_123"), local("resume", "sess_123"));
     }
 
     #[test]

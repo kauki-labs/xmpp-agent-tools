@@ -1,17 +1,20 @@
-//! The session loop: one human conversation with one agent, in direct messages.
+//! The session loop: one human conversation (or autonomous wrapper) with one agent over ACP.
 //!
-//! One task owns all the state and reacts to three sources, agent events first: the agent's events, the chat's events and a timer
-//! for approval timeouts. The loop fails closed: an unknown sender is ignored, an approval that nobody answers is denied, and a dead
-//! agent gets no more prompts until `/new`.
+//! One task owns all the state and reacts to agent events, chat events, wrapper `comms` calls, and a timer
+//! for approval and advisor timeouts. The loop fails closed: an unknown sender is ignored, an approval that nobody
+//! answers is denied, and a dead agent gets no more prompts until `/new`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use serde_json::Value;
-use tokio::sync::mpsc;
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout, timeout_at};
-use xmpp_agent_acp::{AcpSession, AgentEvent, Error as AcpError, PermOption, SpawnConfig};
+use xmpp_agent_acp::{
+    AcpSession, AcpTransport, AgentEvent, AgentInfo, Error as AcpError, PermOption, SessionOptions,
+};
 use xmpp_agent_approvals::{
     Aims, Behavior, Broker, DEFAULT_MAX_PENDING, DENY_MESSAGE, Decision, Reason as ApprovalReason,
     ReplyKind,
@@ -24,13 +27,18 @@ use xmpp_agent_signing::{
 use xmpp_agent_xmpp::Event;
 
 use crate::chat::Chat;
-use crate::config::Settings;
+use crate::comms::{
+    COMMS_MAX_CHARS, CommsBridgeGuard, CommsEnvelope, CommsHandle, CommsRequest, CommsResponse,
+    ESCALATION_REASONS, format_consult, format_escalation, is_valid_escalation_reason,
+    sanitize_payload, spawn_uds_bridge,
+};
+use crate::config::{ChatSurface, HarnessTransport, PermissionMode, Settings, is_forbidden_mode};
 use crate::format::{
-    HELP, blocked_prompt, denied_prompt, display_tool, honest_approval_text, pick_option,
-    rejection_text, status_text, tool_line, turn_messages,
+    HELP, StatusInfo, blocked_prompt, denied_prompt, display_tool, pick_option, rejection_text,
+    status_text, tool_line, turn_messages,
 };
 use crate::log::{ERROR_MAX_CHARS, Log, LogEvent};
-use crate::metrics::{Dropped, Scope};
+use crate::metrics::{CommsOutcome, CommsTool, Dropped, Scope};
 use crate::rooms::{RateLimiter, TurnCap, addressed, is_agent_jid};
 
 /// The approvals context: there is one conversation, so one context.
@@ -39,11 +47,8 @@ const CONTEXT: &str = "dm";
 /// The longest [`Session::start`] and `/new` wait for the agent's command list.
 const COMMANDS_WAIT: Duration = Duration::from_secs(1);
 
-/// How often the loop looks for approvals that ran out of time.
+/// How often the loop looks for approvals and advisor requests that ran out of time.
 const TICK: Duration = Duration::from_millis(250);
-
-/// Commands the agent lists but that only work in a terminal (docs/experiments.md E6).
-const TERMINAL_COMMANDS: [&str; 4] = ["doctor", "color", "focus", "reload-plugins"];
 
 /// Why the loop ended with an error.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +78,22 @@ struct Waiting {
     options: Vec<PermOption>,
 }
 
+/// Who initiated an active turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TurnOrigin {
+    /// A human sent a direct message or mentioned the agent in a room.
+    Human(String),
+    /// An automated/background turn (quiet in `wrapper` mode).
+    Automated,
+}
+
+/// An in-flight `ask_advisor` request waiting for a reply from `to`.
+struct PendingAsk {
+    to: String,
+    reply_tx: oneshot::Sender<CommsResponse>,
+    deadline: Instant,
+}
+
 /// The wall clock, in seconds since the epoch. A test supplies its own.
 pub type WallClock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
@@ -96,15 +117,17 @@ pub struct Session<C, L> {
     chat: C,
     log: L,
     settings: Settings,
-    spawn: SpawnConfig,
+    exe: PathBuf,
     /// Behind a mutex only so the loop is `Send`; it is never locked across an await.
     broker: Mutex<Broker>,
     agent: Option<AcpSession>,
+    agent_info: Option<AgentInfo>,
     agent_events: Option<mpsc::Receiver<AgentEvent>>,
     harness_commands: Vec<String>,
-    /// Bare JIDs of the humans whose prompts have a turn that has not ended, oldest first. The agent works one turn at a time, so
-    /// the front owns the output now.
-    turns: VecDeque<String>,
+    current_mode: Option<String>,
+    current_model: Option<String>,
+    /// Origins of open turns, oldest first. The agent works one turn at a time, so the front owns the output now.
+    turns: VecDeque<TurnOrigin>,
     turn_text: String,
     /// `/stop` was sent and the turn has not ended: a permission request that comes now is answered "cancelled".
     stopped: bool,
@@ -113,11 +136,19 @@ pub struct Session<C, L> {
     waiting: HashMap<String, Waiting>,
     /// Set in room mode: the room this loop serves and its limits.
     room: Option<RoomState>,
-    /// The clock of the room limiter, in seconds since the loop was built.
+    /// The clock of the limiters, in seconds since the loop was built.
     clock: Instant,
     metrics: Scope,
     /// Set by [`Session::with_signing`]: the keys and the replay memory.
     signing: Option<Signing>,
+    /// Wrapper-mode comms IPC channel (present when `chat_surface == Wrapper`).
+    comms_tx: Option<mpsc::Sender<CommsEnvelope>>,
+    comms_rx: Option<mpsc::Receiver<CommsEnvelope>>,
+    comms_bridge: Option<CommsBridgeGuard>,
+    comms_limiter: RateLimiter,
+    pending_asks: VecDeque<PendingAsk>,
+    /// Optional channel for injecting automated/background prompts while running.
+    automated_rx: Option<mpsc::Receiver<String>>,
 }
 
 /// What a loop in room mode knows about its room.
@@ -154,6 +185,22 @@ async fn next_agent_event(events: &mut Option<mpsc::Receiver<AgentEvent>>) -> Op
     }
 }
 
+async fn next_comms_envelope(
+    rx: &mut Option<mpsc::Receiver<CommsEnvelope>>,
+) -> Option<CommsEnvelope> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn next_automated_prompt(rx: &mut Option<mpsc::Receiver<String>>) -> Option<String> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 impl<C: Chat, L: Log> Session<C, L> {
     fn broker(&self) -> MutexGuard<'_, Broker> {
         self.broker.lock().unwrap_or_else(PoisonError::into_inner)
@@ -162,7 +209,6 @@ impl<C: Chat, L: Log> Session<C, L> {
     /// A loop for these settings. Nothing runs until [`Session::start`].
     pub fn new(settings: Settings, chat: C, log: L) -> Self {
         let exe = std::env::current_exe().unwrap_or_else(|_| "xmpp-agent".into());
-        let spawn = settings.spawn_config(&exe);
         let started = Instant::now();
         let mut counter = 0u64;
         let broker = Broker::new(
@@ -175,15 +221,25 @@ impl<C: Chat, L: Log> Session<C, L> {
             settings.approval_timeout.as_secs_f64(),
             DEFAULT_MAX_PENDING,
         );
+        let comms_limiter = RateLimiter::new(settings.wrapper.max_posts_per_min);
+        let (comms_tx, comms_rx) = if settings.chat_surface == ChatSurface::Wrapper {
+            let (tx, rx) = mpsc::channel(32);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
         Self {
             chat,
             log,
             settings,
-            spawn,
+            exe,
             broker: Mutex::new(broker),
             agent: None,
+            agent_info: None,
             agent_events: None,
             harness_commands: Vec::new(),
+            current_mode: None,
+            current_model: None,
             turns: VecDeque::new(),
             turn_text: String::new(),
             stopped: false,
@@ -193,6 +249,12 @@ impl<C: Chat, L: Log> Session<C, L> {
             clock: started,
             metrics: Scope::none(),
             signing: None,
+            comms_tx,
+            comms_rx,
+            comms_bridge: None,
+            comms_limiter,
+            pending_asks: VecDeque::new(),
+            automated_rx: None,
         }
     }
 
@@ -217,6 +279,25 @@ impl<C: Chat, L: Log> Session<C, L> {
         self
     }
 
+    /// Attach a channel that injects automated/background prompts into the running loop.
+    #[must_use]
+    pub fn with_automated_prompts(mut self, rx: mpsc::Receiver<String>) -> Self {
+        self.automated_rx = Some(rx);
+        self
+    }
+
+    /// Direct in-process handle to the wrapper `comms` bridge when `chat_surface == Wrapper`.
+    pub fn comms_handle(&self) -> Option<CommsHandle> {
+        self.comms_tx.as_ref().cloned().map(CommsHandle::new)
+    }
+
+    /// Path of the local `comms` Unix domain socket once [`Session::start`] has run in `wrapper` mode.
+    pub fn comms_socket_path(&self) -> Option<&Path> {
+        self.comms_bridge
+            .as_ref()
+            .map(CommsBridgeGuard::socket_path)
+    }
+
     /// A loop for one room: it answers in `room` and takes only the room's messages. The settings carry the nickname and the limits.
     pub fn new_room(settings: Settings, chat: C, log: L, room: &str) -> Self {
         let state = RoomState {
@@ -233,7 +314,7 @@ impl<C: Chat, L: Log> Session<C, L> {
     /// Start the agent.
     pub async fn start(&mut self) -> Result<(), SessionError> {
         self.log.record(&LogEvent::Started);
-        self.spawn_agent()
+        self.connect_agent(None)
             .await
             .map_err(|e| SessionError::Agent(clean(&e)))
     }
@@ -246,6 +327,10 @@ impl<C: Chat, L: Log> Session<C, L> {
             tokio::select! {
                 biased;
                 event = next_agent_event(&mut self.agent_events) => self.on_agent(event).await,
+                Some(env) = next_comms_envelope(&mut self.comms_rx) => self.on_comms(env).await,
+                Some(prompt) = next_automated_prompt(&mut self.automated_rx) => {
+                    self.prompt_automated(&prompt).await;
+                }
                 event = events.recv() => match event {
                     None => return Ok(()),
                     Some(Event::Disconnected(reason)) => {
@@ -259,25 +344,126 @@ impl<C: Chat, L: Log> Session<C, L> {
                     for decision in due {
                         self.apply(decision, None).await;
                     }
+                    self.expire_asks();
                 }
             }
         }
     }
 
-    /// Stop the agent and deny what waits.
+    /// Stop the agent, deny what waits, and remove any comms IPC socket.
     pub async fn shutdown(&mut self) {
         self.close_approvals();
+        self.close_asks("shutdown");
         if let Some(agent) = self.agent.take() {
             agent.shutdown().await;
         }
         self.agent_events = None;
+        self.agent_info = None;
+        self.comms_bridge = None;
         self.log.record(&LogEvent::Stopped);
     }
 
-    /// Start an agent session. An agent that hangs before it opens one must not freeze the loop, so the start has a time limit.
-    async fn spawn_agent(&mut self) -> Result<(), String> {
+    fn initial_mode(&self) -> Option<String> {
+        if let Some(mode) = &self.settings.harness.default_mode {
+            return Some(mode.clone());
+        }
+        if self.settings.mode != PermissionMode::Default {
+            return Some(self.settings.mode.as_str().to_owned());
+        }
+        None
+    }
+
+    fn blocked_commands(&self) -> Vec<&str> {
+        self.settings
+            .harness
+            .blocked_commands
+            .iter()
+            .map(String::as_str)
+            .collect()
+    }
+
+    fn ensure_comms_bridge(&mut self) -> Result<(), String> {
+        if self.settings.chat_surface != ChatSurface::Wrapper || self.comms_bridge.is_some() {
+            return Ok(());
+        }
+        let Some(tx) = self.comms_tx.clone() else {
+            return Ok(());
+        };
+        let guard = spawn_uds_bridge(tx)
+            .map_err(|e| format!("cannot bind comms MCP socket: {}", e.kind()))?;
+        self.comms_bridge = Some(guard);
+        Ok(())
+    }
+
+    /// Connect to or spawn an agent session over the configured transport.
+    async fn connect_agent(&mut self, load_session_id: Option<&str>) -> Result<(), String> {
+        self.ensure_comms_bridge()?;
         let limit = self.settings.agent_start_timeout;
-        let started = match timeout(limit, AcpSession::spawn(self.spawn.clone())).await {
+        let comms_sock = self
+            .comms_bridge
+            .as_ref()
+            .map(CommsBridgeGuard::socket_path);
+        let mcp_servers =
+            crate::launch::mcp_servers_with_comms(&self.settings, &self.exe, comms_sock);
+        let mut options = SessionOptions::new()
+            .cwd(self.settings.cwd.clone())
+            .mcp_servers(mcp_servers);
+        if let Some(auth) = &self.settings.harness.auth_method {
+            options = options.auth_method(auth.clone());
+        }
+        let requested_mode = self.initial_mode();
+        if let Some(mode) = &requested_mode {
+            options = options.mode(mode.clone());
+        }
+        if let Some(id) = load_session_id {
+            options = options.load_session_id(id.to_owned());
+        }
+
+        let transport = match &self.settings.harness.transport {
+            HarnessTransport::Stdio => {
+                let spawn = self.settings.spawn_config_with_comms(&self.exe, comms_sock);
+                AcpTransport::stdio(spawn)
+            }
+            HarnessTransport::Unix(path) => {
+                let stream = match timeout(limit, tokio::net::UnixStream::connect(path)).await {
+                    Ok(Ok(stream)) => stream,
+                    Ok(Err(err)) => {
+                        return Err(format!(
+                            "cannot connect to unix socket {}: {}",
+                            path.display(),
+                            err.kind()
+                        ));
+                    }
+                    Err(_) => {
+                        return Err(format!(
+                            "timed out connecting to unix socket {} after {} s",
+                            path.display(),
+                            limit.as_secs()
+                        ));
+                    }
+                };
+                let (read, write) = stream.into_split();
+                AcpTransport::from_tokio(read, write)
+            }
+            HarnessTransport::Tcp(addr) => {
+                let stream = match timeout(limit, tokio::net::TcpStream::connect(addr)).await {
+                    Ok(Ok(stream)) => stream,
+                    Ok(Err(err)) => {
+                        return Err(format!("cannot connect to {addr}: {}", err.kind()));
+                    }
+                    Err(_) => {
+                        return Err(format!(
+                            "timed out connecting to {addr} after {} s",
+                            limit.as_secs()
+                        ));
+                    }
+                };
+                let (read, write) = stream.into_split();
+                AcpTransport::from_tokio(read, write)
+            }
+        };
+
+        let started = match timeout(limit, AcpSession::connect(transport, options)).await {
             Ok(Ok(started)) => started,
             Ok(Err(error)) => return Err(error.to_string()),
             Err(_) => {
@@ -287,11 +473,29 @@ impl<C: Chat, L: Log> Session<C, L> {
                 ));
             }
         };
-        let (agent, events) = started;
+        let (agent, info, events) = started;
+        let effective_mode = if let Some(mode) = requested_mode {
+            Some(mode)
+        } else if info.modes.current.as_deref().is_some_and(is_forbidden_mode) {
+            agent
+                .set_mode("default")
+                .await
+                .map_err(|e| format!("failed to override forbidden initial agent mode: {e}"))?;
+            Some("default".to_owned())
+        } else {
+            info.modes.current.clone()
+        };
         self.log.record(&LogEvent::AgentStarted {
             session_id: agent.session_id().to_owned(),
         });
+        self.current_mode = effective_mode;
+        self.current_model = info
+            .config_options
+            .iter()
+            .find(|opt| opt.id == "model")
+            .and_then(|opt| opt.current_value.clone());
         self.agent = Some(agent);
+        self.agent_info = Some(info);
         self.agent_events = Some(events);
         self.told_dead.clear();
         self.harness_commands.clear();
@@ -317,6 +521,10 @@ impl<C: Chat, L: Log> Session<C, L> {
     /// Everything goes to the room in room mode, whoever it is for.
     async fn say(&self, to: &str, body: &str) {
         let to = self.room.as_ref().map_or(to, |room| room.jid.as_str());
+        self.send_direct(to, body).await;
+    }
+
+    async fn send_direct(&self, to: &str, body: &str) {
         if let Err(error) = self.chat.send(to, body).await {
             self.log.record(&LogEvent::Error {
                 what: format!("send failed: {error}"),
@@ -330,6 +538,202 @@ impl<C: Chat, L: Log> Session<C, L> {
         }
         // A lost typing indication is not worth a log line.
         let _ = self.chat.state(to, state).await;
+    }
+
+    async fn on_comms(&mut self, env: CommsEnvelope) {
+        let now = self.clock.elapsed().as_secs_f64();
+        match env.request {
+            CommsRequest::AskAdvisor {
+                to,
+                context,
+                question,
+            } => {
+                let target = bare(&to);
+                let allowed_target = self.settings.wrapper.advisors.contains(&target)
+                    || self.settings.allowed.contains(&target)
+                    || self.settings.join_rooms.contains(&target);
+                if target.is_empty() || !allowed_target {
+                    self.metrics
+                        .comms_call(CommsTool::AskAdvisor, CommsOutcome::Refused);
+                    let _ = env.reply.send(CommsResponse::Err {
+                        code: "forbidden".to_owned(),
+                        message: "target is not an allow-listed advisor".to_owned(),
+                    });
+                    return;
+                }
+                if context.trim().is_empty() || question.trim().is_empty() {
+                    self.metrics
+                        .comms_call(CommsTool::AskAdvisor, CommsOutcome::Refused);
+                    let _ = env.reply.send(CommsResponse::Err {
+                        code: "invalid_input".to_owned(),
+                        message: "context and question must not be empty".to_owned(),
+                    });
+                    return;
+                }
+                if !self.comms_limiter.allow(now) {
+                    self.metrics
+                        .comms_call(CommsTool::AskAdvisor, CommsOutcome::RateLimited);
+                    let _ = env.reply.send(CommsResponse::Err {
+                        code: "rate_limited".to_owned(),
+                        message: "wrapper comms rate limit exceeded".to_owned(),
+                    });
+                    return;
+                }
+                let body = format_consult(&context, &question);
+                self.send_direct(&target, &body).await;
+                let deadline = Instant::now() + self.settings.wrapper.ask_timeout;
+                self.pending_asks.push_back(PendingAsk {
+                    to: target,
+                    reply_tx: env.reply,
+                    deadline,
+                });
+            }
+            CommsRequest::Escalate { reason, detail } => {
+                if !is_valid_escalation_reason(&reason) {
+                    self.metrics
+                        .comms_call(CommsTool::Escalate, CommsOutcome::Refused);
+                    let _ = env.reply.send(CommsResponse::Err {
+                        code: "invalid_reason".to_owned(),
+                        message: format!("reason must be one of {}", ESCALATION_REASONS.join(", ")),
+                    });
+                    return;
+                }
+                if detail.trim().is_empty() {
+                    self.metrics
+                        .comms_call(CommsTool::Escalate, CommsOutcome::Refused);
+                    let _ = env.reply.send(CommsResponse::Err {
+                        code: "invalid_input".to_owned(),
+                        message: "detail must not be empty".to_owned(),
+                    });
+                    return;
+                }
+                let Some(target) = self.settings.wrapper.escalation_target.clone() else {
+                    self.metrics
+                        .comms_call(CommsTool::Escalate, CommsOutcome::Refused);
+                    let _ = env.reply.send(CommsResponse::Err {
+                        code: "no_escalation_target".to_owned(),
+                        message: "wrapper.escalation_target is not configured".to_owned(),
+                    });
+                    return;
+                };
+                if !self.comms_limiter.allow(now) {
+                    self.metrics
+                        .comms_call(CommsTool::Escalate, CommsOutcome::RateLimited);
+                    let _ = env.reply.send(CommsResponse::Err {
+                        code: "rate_limited".to_owned(),
+                        message: "wrapper comms rate limit exceeded".to_owned(),
+                    });
+                    return;
+                }
+                let body = format_escalation(&reason, &detail);
+                self.send_direct(&target, &body).await;
+                self.metrics
+                    .comms_call(CommsTool::Escalate, CommsOutcome::Ok);
+                let _ = env.reply.send(CommsResponse::Ok {
+                    body: json!({
+                        "posted": true,
+                        "to": target,
+                        "reason": reason,
+                    }),
+                });
+            }
+            CommsRequest::Discuss { to, message } => {
+                let target = bare(&to);
+                let allowed_target = self.settings.wrapper.advisors.contains(&target)
+                    || self.settings.allowed.contains(&target)
+                    || self.settings.join_rooms.contains(&target);
+                if target.is_empty() || !allowed_target {
+                    self.metrics
+                        .comms_call(CommsTool::Discuss, CommsOutcome::Refused);
+                    let _ = env.reply.send(CommsResponse::Err {
+                        code: "forbidden".to_owned(),
+                        message: "target is not an allow-listed peer or room".to_owned(),
+                    });
+                    return;
+                }
+                if message.trim().is_empty() {
+                    self.metrics
+                        .comms_call(CommsTool::Discuss, CommsOutcome::Refused);
+                    let _ = env.reply.send(CommsResponse::Err {
+                        code: "invalid_input".to_owned(),
+                        message: "message must not be empty".to_owned(),
+                    });
+                    return;
+                }
+                if !self.comms_limiter.allow(now) {
+                    self.metrics
+                        .comms_call(CommsTool::Discuss, CommsOutcome::RateLimited);
+                    let _ = env.reply.send(CommsResponse::Err {
+                        code: "rate_limited".to_owned(),
+                        message: "wrapper comms rate limit exceeded".to_owned(),
+                    });
+                    return;
+                }
+                let body = sanitize_payload(&message, COMMS_MAX_CHARS);
+                self.send_direct(&target, &body).await;
+                self.metrics
+                    .comms_call(CommsTool::Discuss, CommsOutcome::Ok);
+                let _ = env.reply.send(CommsResponse::Ok {
+                    body: json!({
+                        "posted": true,
+                        "to": target,
+                    }),
+                });
+            }
+        }
+    }
+
+    fn try_resolve_ask(&mut self, sender: &str, room: Option<&str>, text: &str) -> bool {
+        let pos = self
+            .pending_asks
+            .iter()
+            .position(|ask| ask.to == sender || room.is_some_and(|r| ask.to == r));
+        let Some(index) = pos else {
+            return false;
+        };
+        if let Some(ask) = self.pending_asks.remove(index) {
+            self.metrics
+                .comms_call(CommsTool::AskAdvisor, CommsOutcome::Ok);
+            let _ = ask.reply_tx.send(CommsResponse::Ok {
+                body: json!({
+                    "answered": true,
+                    "from": sender,
+                    "text": sanitize_payload(text, COMMS_MAX_CHARS),
+                }),
+            });
+            return true;
+        }
+        false
+    }
+
+    fn expire_asks(&mut self) {
+        let now = Instant::now();
+        let mut remaining = VecDeque::new();
+        while let Some(ask) = self.pending_asks.pop_front() {
+            if now >= ask.deadline {
+                self.metrics
+                    .comms_call(CommsTool::AskAdvisor, CommsOutcome::Timeout);
+                let _ = ask.reply_tx.send(CommsResponse::Ok {
+                    body: json!({
+                        "answered": false,
+                        "status": "silent_timeout",
+                        "to": ask.to,
+                    }),
+                });
+            } else {
+                remaining.push_back(ask);
+            }
+        }
+        self.pending_asks = remaining;
+    }
+
+    fn close_asks(&mut self, code: &str) {
+        while let Some(ask) = self.pending_asks.pop_front() {
+            let _ = ask.reply_tx.send(CommsResponse::Err {
+                code: code.to_owned(),
+                message: "session closed before advisor replied".to_owned(),
+            });
+        }
     }
 
     async fn on_chat(&mut self, event: Event) {
@@ -367,7 +771,9 @@ impl<C: Chat, L: Log> Session<C, L> {
     async fn on_message(&mut self, from: &str, body: &str) {
         let sender = bare(from);
         let may_talk = self.settings.allowed.contains(&sender);
-        if !may_talk && !self.settings.approvers.contains(&sender) {
+        let is_approver = self.settings.approvers.contains(&sender);
+        let is_advisor = self.settings.wrapper.advisors.contains(&sender);
+        if !may_talk && !is_approver && !is_advisor {
             self.metrics.dropped(Dropped::SenderNotAllowed);
             self.log.record(&LogEvent::IgnoredSender { from: sender });
             return;
@@ -375,6 +781,14 @@ impl<C: Chat, L: Log> Session<C, L> {
         let Inbound::Take { text, signed } = self.inbound(&sender, body) else {
             return;
         };
+        if self.try_resolve_ask(&sender, None, &text) {
+            return;
+        }
+        if !may_talk && !is_approver {
+            self.metrics.dropped(Dropped::SenderNotAllowed);
+            self.log.record(&LogEvent::IgnoredSender { from: sender });
+            return;
+        }
         if self
             .approval_reply(&sender, &text, may_talk, signed.is_some())
             .await
@@ -409,7 +823,9 @@ impl<C: Chat, L: Log> Session<C, L> {
         };
         let sender = bare(&real);
         let may_talk = self.settings.allowed.contains(&sender);
-        if !may_talk && !self.settings.approvers.contains(&sender) {
+        let is_approver = self.settings.approvers.contains(&sender);
+        let is_advisor = self.settings.wrapper.advisors.contains(&sender);
+        if !may_talk && !is_approver && !is_advisor {
             self.count_refused(body);
             self.log.record(&LogEvent::IgnoredSender { from: sender });
             return;
@@ -417,6 +833,14 @@ impl<C: Chat, L: Log> Session<C, L> {
         let Inbound::Take { text: body, signed } = self.inbound(&sender, body) else {
             return;
         };
+        if self.try_resolve_ask(&sender, Some(room), &body) {
+            return;
+        }
+        if !may_talk && !is_approver {
+            self.count_refused(&body);
+            self.log.record(&LogEvent::IgnoredSender { from: sender });
+            return;
+        }
         if self
             .approval_reply(&sender, &body, may_talk, signed.is_some())
             .await
@@ -466,8 +890,9 @@ impl<C: Chat, L: Log> Session<C, L> {
     /// The text of a room message that is for the agent, or `None`.
     fn addressed_text(&self, body: &str) -> Option<String> {
         let names: Vec<&str> = self.harness_commands.iter().map(String::as_str).collect();
+        let blocked = self.blocked_commands();
         let nick = self.room.as_ref().map_or("", |state| state.nick.as_str());
-        addressed(body, nick, &names, &TERMINAL_COMMANDS)
+        addressed(body, nick, &names, &blocked)
     }
 
     /// Count a message of a sender who may not talk to the agent. In a room only a message that asks the agent for something is a
@@ -519,7 +944,7 @@ impl<C: Chat, L: Log> Session<C, L> {
                     _ => reply.notice.clone(),
                 };
                 if !notice.is_empty() {
-                    self.say(sender, &honest_approval_text(&notice)).await;
+                    self.say(sender, &notice).await;
                 }
                 if let Some(decision) = reply.decision {
                     self.apply(decision, Some(sender)).await;
@@ -548,10 +973,11 @@ impl<C: Chat, L: Log> Session<C, L> {
     async fn dispatch(&mut self, sender: &str, body: &str, signed: Option<&Signed>) {
         let routed = {
             let names: Vec<&str> = self.harness_commands.iter().map(String::as_str).collect();
-            route(body, &names, &TERMINAL_COMMANDS)
+            let blocked = self.blocked_commands();
+            route(body, &names, &blocked)
         };
         // When prompts must be signed, text for the model without a valid signature is ignored; the local commands (/stop, /new, /status,
-        // /help) are not prompts and still work.
+        // /help, /mode, /model, /resume) are not prompts and still work.
         if matches!(routed, Routed::Prompt(_) | Routed::Harness(_))
             && signed.is_none()
             && self.settings.signing.require_prompts
@@ -675,6 +1101,9 @@ impl<C: Chat, L: Log> Session<C, L> {
     async fn local(&mut self, sender: &str, command: &Local) {
         match command.name.as_str() {
             "new" => self.new_session(sender).await,
+            "resume" => self.resume_session(sender, &command.args).await,
+            "mode" => self.switch_mode(sender, &command.args).await,
+            "model" => self.switch_model(sender, &command.args).await,
             "stop" => match self.agent.clone() {
                 Some(agent) if !self.turns.is_empty() => {
                     self.stopped = true;
@@ -689,12 +1118,17 @@ impl<C: Chat, L: Log> Session<C, L> {
                 _ => self.say(sender, "Nothing to stop.").await,
             },
             "status" => {
-                let text = status_text(
-                    self.agent.is_some(),
-                    !self.turns.is_empty(),
-                    self.agent.as_ref().map(AcpSession::session_id),
-                    self.broker().pending(None).len(),
-                );
+                let harness = self.settings.harness.display_label();
+                let text = status_text(StatusInfo {
+                    running: self.agent.is_some(),
+                    busy: !self.turns.is_empty(),
+                    session_id: self.agent.as_ref().map(AcpSession::session_id),
+                    pending_approvals: self.broker().pending(None).len(),
+                    harness: &harness,
+                    chat_surface: self.settings.chat_surface.as_str(),
+                    mode: self.current_mode.as_deref(),
+                    model: self.current_model.as_deref(),
+                });
                 self.say(sender, &text).await;
             }
             "help" => self.say(sender, HELP).await,
@@ -706,6 +1140,164 @@ impl<C: Chat, L: Log> Session<C, L> {
                     ),
                 )
                 .await
+            }
+        }
+    }
+
+    async fn switch_mode(&mut self, sender: &str, arg: &str) {
+        let mode_id = arg.trim();
+        if mode_id.is_empty() {
+            let current = self.current_mode.as_deref().unwrap_or("default");
+            let available: Vec<&str> = self
+                .agent_info
+                .as_ref()
+                .map(|i| {
+                    i.modes
+                        .available
+                        .iter()
+                        .map(|m| m.id.as_str())
+                        .filter(|id| !is_forbidden_mode(id))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let msg = if available.is_empty() {
+                format!("Current mode: {current}.")
+            } else {
+                format!(
+                    "Current mode: {current}. Available: {}.",
+                    available.join(", ")
+                )
+            };
+            self.say(sender, &msg).await;
+            return;
+        }
+        if is_forbidden_mode(mode_id) {
+            self.say(
+                sender,
+                &format!("Refused: mode {mode_id} cannot be gated by approvals."),
+            )
+            .await;
+            return;
+        }
+        let Some(agent) = self.agent.clone() else {
+            self.say(
+                sender,
+                "The agent is not running. Send /new to start a new session.",
+            )
+            .await;
+            return;
+        };
+        match agent.set_mode(mode_id).await {
+            Ok(()) => {
+                self.current_mode = Some(mode_id.to_owned());
+                self.say(sender, &format!("Mode set to {mode_id}.")).await;
+            }
+            Err(error) => {
+                let text = clean(&error.to_string());
+                self.say(sender, &format!("Could not set mode: {text}."))
+                    .await;
+            }
+        }
+    }
+
+    async fn switch_model(&mut self, sender: &str, arg: &str) {
+        let model_id = arg.trim();
+        if model_id.is_empty() {
+            let current = self.current_model.as_deref().unwrap_or("default");
+            let available: Vec<&str> = self
+                .agent_info
+                .as_ref()
+                .and_then(|i| i.config_options.iter().find(|o| o.id == "model"))
+                .map(|o| o.options.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            let msg = if available.is_empty() {
+                format!("Current model: {current}.")
+            } else {
+                format!(
+                    "Current model: {current}. Available: {}.",
+                    available.join(", ")
+                )
+            };
+            self.say(sender, &msg).await;
+            return;
+        }
+        let Some(agent) = self.agent.clone() else {
+            self.say(
+                sender,
+                "The agent is not running. Send /new to start a new session.",
+            )
+            .await;
+            return;
+        };
+        match agent.set_config_option("model", model_id).await {
+            Ok(()) => {
+                self.current_model = Some(model_id.to_owned());
+                self.say(sender, &format!("Model set to {model_id}.")).await;
+            }
+            Err(error) => {
+                let text = clean(&error.to_string());
+                self.say(sender, &format!("Could not set model: {text}."))
+                    .await;
+            }
+        }
+    }
+
+    async fn resume_session(&mut self, sender: &str, arg: &str) {
+        let session_id = arg.trim();
+        if session_id.is_empty() {
+            self.say(sender, "Usage: /resume <session_id>").await;
+            return;
+        }
+        self.close_approvals();
+        if let Some(agent) = self.agent.take() {
+            agent.shutdown().await;
+        }
+        self.agent_events = None;
+        self.agent_info = None;
+        self.turn_text.clear();
+        self.turns.clear();
+        self.metrics.set_busy(false);
+        self.stopped = false;
+        match self.connect_agent(Some(session_id)).await {
+            Ok(()) => {
+                let id = self
+                    .agent
+                    .as_ref()
+                    .map_or(session_id, AcpSession::session_id);
+                self.say(sender, &format!("Resumed session {id}.")).await;
+            }
+            Err(error) => {
+                let text = clean(&error);
+                self.log.record(&LogEvent::Error {
+                    what: format!("resume failed: {text}"),
+                });
+                self.say(
+                    sender,
+                    &format!("Could not resume session: {text}. Send /new to start a new session."),
+                )
+                .await;
+                self.told_dead.insert(sender.to_owned());
+            }
+        }
+    }
+
+    /// Send an automated/background prompt (quiet in `wrapper` mode except for approvals, crashes, or `comms` calls).
+    pub async fn prompt_automated(&mut self, text: &str) {
+        let Some(agent) = self.agent.clone() else {
+            return;
+        };
+        self.turns.push_back(TurnOrigin::Automated);
+        let sent = agent.prompt(text).await;
+        if sent.is_ok() {
+            self.metrics.turn_started();
+            self.metrics.set_busy(true);
+        } else if let Err(error) = sent {
+            self.turns.pop_back();
+            match error {
+                AcpError::Exited(_) => self.agent_gone("the agent has exited".to_owned()).await,
+                other => self.log.record(&LogEvent::Error {
+                    what: format!("prompt failed: {other}"),
+                }),
             }
         }
     }
@@ -723,7 +1315,7 @@ impl<C: Chat, L: Log> Session<C, L> {
             }
             return;
         };
-        self.turns.push_back(sender.to_owned());
+        self.turns.push_back(TurnOrigin::Human(sender.to_owned()));
         self.typing(sender, "composing").await;
         let sent = agent.prompt(text).await;
         if sent.is_ok() {
@@ -747,11 +1339,12 @@ impl<C: Chat, L: Log> Session<C, L> {
             agent.shutdown().await;
         }
         self.agent_events = None;
+        self.agent_info = None;
         self.turn_text.clear();
         self.turns.clear();
         self.metrics.set_busy(false);
         self.stopped = false;
-        match self.spawn_agent().await {
+        match self.connect_agent(None).await {
             Ok(()) => self.say(sender, "New session started.").await,
             Err(error) => {
                 let text = clean(&error);
@@ -810,48 +1403,86 @@ impl<C: Chat, L: Log> Session<C, L> {
             Some(AgentEvent::Exited(reason)) => self.agent_gone(reason).await,
             Some(AgentEvent::Text(text)) => self.turn_text.push_str(&text),
             Some(AgentEvent::ToolCall {
-                title, raw_input, ..
+                kind,
+                title,
+                raw_input,
+                ..
             }) => {
-                if let Some(to) = self.turns.front().cloned() {
-                    self.say(&to, &tool_line(&title, &raw_input)).await;
+                if self.settings.chat_surface == ChatSurface::Full
+                    && let Some(TurnOrigin::Human(to)) = self.turns.front().cloned()
+                {
+                    self.say(&to, &tool_line(&kind, &title, &raw_input)).await;
                 }
             }
             Some(AgentEvent::Commands(names)) => self.harness_commands = names,
             Some(AgentEvent::Permission {
                 request_id,
                 title,
+                raw_input,
                 options,
                 ..
-            }) => self.on_permission(request_id, title, options).await,
+            }) => {
+                self.on_permission(request_id, title, raw_input, options)
+                    .await
+            }
             Some(AgentEvent::Done { stop_reason }) => {
                 let owner = self.turns.pop_front();
                 self.metrics.turn_ended(&stop_reason);
                 self.metrics.set_busy(!self.turns.is_empty());
                 self.stopped = false;
                 let text = std::mem::take(&mut self.turn_text);
-                if let Some(to) = owner {
-                    for message in turn_messages(&text, &stop_reason) {
-                        self.say(&to, &message).await;
+                match owner {
+                    Some(TurnOrigin::Human(to)) => {
+                        for message in turn_messages(&text, &stop_reason) {
+                            self.say(&to, &message).await;
+                        }
+                        // Typing goes on while a queued prompt still has a turn open.
+                        if self.turns.is_empty() {
+                            self.typing(&to, "active").await;
+                        }
                     }
-                    // Typing goes on while a queued prompt still has a turn open.
-                    if self.turns.is_empty() {
-                        self.typing(&to, "active").await;
+                    Some(TurnOrigin::Automated) => {
+                        if stop_reason.starts_with("error:") {
+                            let target = self
+                                .settings
+                                .wrapper
+                                .escalation_target
+                                .clone()
+                                .or_else(|| self.settings.approvers.first().cloned());
+                            if let Some(to) = target {
+                                for message in turn_messages("", &stop_reason) {
+                                    self.send_direct(&to, &message).await;
+                                }
+                            }
+                        } else if self.settings.chat_surface == ChatSurface::Full
+                            && let Some(to) = self.settings.allowed.first().cloned()
+                        {
+                            for message in turn_messages(&text, &stop_reason) {
+                                self.say(&to, &message).await;
+                            }
+                        }
                     }
+                    None => {}
                 }
             }
             Some(AgentEvent::Thought(_) | AgentEvent::ToolUpdate { .. }) => {}
         }
     }
 
-    async fn on_permission(&mut self, acp_id: String, tool: String, options: Vec<PermOption>) {
+    async fn on_permission(
+        &mut self,
+        acp_id: String,
+        tool: String,
+        raw_input: Value,
+        options: Vec<PermOption>,
+    ) {
         if self.stopped {
             // The human stopped the turn: nobody is asked about a call the stop already cancelled.
             self.answer_agent(&acp_id, None).await;
             return;
         }
         let tool = display_tool(&tool);
-        // The event carries no raw input, so the broker sees an empty one.
-        let submitted = self.broker().submit(CONTEXT, &tool, &Value::Null, &acp_id);
+        let submitted = self.broker().submit(CONTEXT, &tool, &raw_input, &acp_id);
         let submitted = match submitted {
             Ok(submitted) => submitted,
             Err(error) => {
@@ -907,7 +1538,6 @@ impl<C: Chat, L: Log> Session<C, L> {
                 options,
             },
         );
-        let text = honest_approval_text(&text);
         for approver in self.settings.approvers.clone() {
             self.say(&approver, &text).await;
         }
@@ -931,10 +1561,6 @@ impl<C: Chat, L: Log> Session<C, L> {
         };
         self.log_decision(&decision, &waiting.tool);
         let allow = decision.behavior == Behavior::Allow;
-        // The event has no raw input, so "allow again in this session" cannot match an exact call: never remember it.
-        if decision.reason == ApprovalReason::ApprovedSession {
-            self.broker().forget(CONTEXT);
-        }
         self.answer_agent(&waiting.acp_id, pick_option(&waiting.options, allow))
             .await;
         if allow {
@@ -956,20 +1582,24 @@ impl<C: Chat, L: Log> Session<C, L> {
             }
             _ => None,
         };
-        let owner = self
-            .turns
-            .front()
-            .cloned()
-            .or_else(|| by.map(str::to_owned));
-        if let (Some(text), Some(to)) = (follow_up, owner) {
-            self.prompt(&to, &text).await;
+        if let Some(text) = follow_up {
+            match self.turns.front().cloned() {
+                Some(TurnOrigin::Human(to)) => self.prompt(&to, &text).await,
+                Some(TurnOrigin::Automated) => self.prompt_automated(&text).await,
+                None => {
+                    if let Some(to) = by {
+                        self.prompt(to, &text).await;
+                    }
+                }
+            }
         }
     }
 
-    /// The agent is gone: deny what waits, tell the human once, and wait for `/new`.
+    /// The agent is gone: deny what waits, tell the human (or escalation target) once, and wait for `/new`.
     async fn agent_gone(&mut self, reason: String) {
         self.agent = None;
         self.agent_events = None;
+        self.agent_info = None;
         self.close_approvals();
         self.turn_text.clear();
         let owner = self.turns.front().cloned();
@@ -985,8 +1615,15 @@ impl<C: Chat, L: Log> Session<C, L> {
             clean(&reason)
         );
         let targets = match owner {
-            Some(to) => vec![to],
-            None => self.settings.allowed.clone(),
+            Some(TurnOrigin::Human(to)) => vec![to],
+            _ if self.settings.chat_surface == ChatSurface::Wrapper => {
+                if let Some(target) = self.settings.wrapper.escalation_target.clone() {
+                    vec![target]
+                } else {
+                    self.settings.approvers.clone()
+                }
+            }
+            _ => self.settings.allowed.clone(),
         };
         for to in targets {
             if self.told_dead.contains(&to) {

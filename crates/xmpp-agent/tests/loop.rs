@@ -89,7 +89,7 @@ async fn a_permission_should_be_asked_in_chat_and_allowed_when_the_approver_answ
     rig.say(ALICE, "ask").await;
     let ask = rig.chat.wait_for(ALICE, "Approval #").await;
     assert!(
-        ask.contains("touch a.txt") && !ask.contains("again in this session"),
+        ask.contains("touch a.txt") && ask.contains("again in this session"),
         "{ask}"
     );
     rig.say(ALICE, "1").await;
@@ -285,7 +285,7 @@ async fn a_rejected_command_should_get_a_one_line_reply() {
     let unknown = rig.chat.wait_for(ALICE, "/frobnicate").await;
     assert!(!unknown.contains('\n'), "{unknown}");
     rig.say(ALICE, "/mode plan").await;
-    rig.chat.wait_for(ALICE, "/mode").await;
+    rig.chat.wait_for(ALICE, "Mode set to plan.").await;
     rig.say(ALICE, "/verbose").await;
     rig.chat.wait_for(ALICE, "/verbose").await;
     assert!(rig.chat.states(ALICE).is_empty());
@@ -365,17 +365,32 @@ async fn the_log_should_hold_starts_and_stops_and_no_message_body() {
 }
 
 #[tokio::test]
-async fn answer_2_should_allow_once_say_so_and_ask_again_for_the_next_call() {
+async fn answer_2_should_remember_the_exact_call_and_still_prompt_on_a_different_input() {
     let rig = Rig::start(settings()).await;
     rig.say(ALICE, "ask").await;
     rig.chat.wait_for(ALICE, "Approval #a1").await;
     rig.say(ALICE, "2").await;
     rig.chat.wait_for(ALICE, "allowed:allow").await;
     let notice = rig.chat.wait_for(ALICE, "Allowed #a1").await;
-    assert!(!notice.contains("again in this session"), "{notice}");
+    assert!(notice.contains("again in this session"), "{notice}");
     rig.chat.wait_for_state(ALICE, "active").await;
+    // Identical rawInput auto-allows without prompting again:
     rig.say(ALICE, "ask").await;
-    rig.chat.wait_for(ALICE, "Approval #a2").await;
+    rig.chat.wait_for_count(ALICE, "allowed:allow", 2).await;
+    assert!(
+        !rig.chat
+            .bodies(ALICE)
+            .iter()
+            .any(|b| b.contains("Approval #a2")),
+        "{:?}",
+        rig.chat.bodies(ALICE)
+    );
+    // Different rawInput ("rm -rf /") with same tool title still prompts:
+    rig.say(ALICE, "ask_rm").await;
+    let ask_rm = rig.chat.wait_for(ALICE, "rm -rf /").await;
+    assert!(ask_rm.contains("Approval #"), "{ask_rm}");
+    rig.say(ALICE, "3").await;
+    rig.chat.wait_for(ALICE, "rejected:reject").await;
     rig.finish().await.expect("clean end");
 }
 
@@ -490,8 +505,8 @@ async fn typing_should_go_on_until_the_last_open_turn_ends() {
 #[tokio::test]
 async fn start_should_fail_with_an_error_when_the_agent_does_not_open_a_session_in_time() {
     let mut s = settings();
-    s.agent_command = "sleep".to_owned();
-    s.agent_args = vec!["30".to_owned()];
+    s.harness.command = "sleep".to_owned();
+    s.harness.args = vec!["30".to_owned()];
     s.agent_start_timeout = Duration::from_secs(1);
     let mut session = xmpp_agent::session::Session::new(
         s,
