@@ -14,23 +14,26 @@ pub fn mcp_servers(settings: &Settings, exe: &Path) -> Vec<McpServer> {
         .iter()
         .filter_map(|capability| match capability {
             // The rooms server reads its rights URL and token from its own config file: only the path goes here, never a secret.
-            Capability::Rooms => settings.rooms_config.as_deref().map(|config| McpServer {
-                name: "rooms".to_owned(),
-                command: "xmpp-agent-rooms".to_owned(),
-                args: vec![
-                    "--config".to_owned(),
-                    path(config),
-                    "--capabilities".to_owned(),
-                    "rooms".to_owned(),
-                    "mcp".to_owned(),
-                ],
-                env: Vec::new(),
-            }),
+            Capability::Rooms => settings
+                .rooms_config
+                .as_deref()
+                .map(|config| McpServer::Stdio {
+                    name: "rooms".to_owned(),
+                    command: "xmpp-agent-rooms".to_owned(),
+                    args: vec![
+                        "--config".to_owned(),
+                        path(config),
+                        "--capabilities".to_owned(),
+                        "rooms".to_owned(),
+                        "mcp".to_owned(),
+                    ],
+                    env: Vec::new(),
+                }),
             Capability::Directory => {
                 settings
                     .directory_document
                     .as_deref()
-                    .map(|document| McpServer {
+                    .map(|document| McpServer::Stdio {
                         name: "directory".to_owned(),
                         command: path(exe),
                         args: directory_args(document, settings.live_snapshot.as_deref()),
@@ -106,7 +109,7 @@ mod tests {
         let servers = mcp_servers(&settings(vec![Capability::Directory]), Path::new(EXE));
         assert_eq!(
             servers,
-            [McpServer {
+            [McpServer::Stdio {
                 name: "directory".to_owned(),
                 command: EXE.to_owned(),
                 args: ["mcp", "--directory", "/etc/xat/directory.json"]
@@ -122,9 +125,12 @@ mod tests {
         let mut s = settings(vec![Capability::Directory]);
         s.live_snapshot = Some(PathBuf::from("/run/xat/live.json"));
         let servers = mcp_servers(&s, Path::new(EXE));
+        let McpServer::Stdio { args, env, .. } = &servers[0] else {
+            panic!("expected stdio");
+        };
         assert_eq!(
-            servers[0].args,
-            [
+            args,
+            &[
                 "mcp",
                 "--directory",
                 "/etc/xat/directory.json",
@@ -134,7 +140,7 @@ mod tests {
             .map(str::to_owned)
             .to_vec()
         );
-        assert!(servers[0].env.is_empty());
+        assert!(env.is_empty());
     }
 
     #[test]
@@ -142,7 +148,10 @@ mod tests {
         let mut s = settings(vec![Capability::Rooms]);
         s.live_snapshot = Some(PathBuf::from("/run/xat/live.json"));
         let rooms = mcp_servers(&s, Path::new(EXE));
-        assert!(!rooms[0].args.iter().any(|a| a.contains("snapshot")));
+        let McpServer::Stdio { args, .. } = &rooms[0] else {
+            panic!("expected stdio");
+        };
+        assert!(!args.iter().any(|a| a.contains("snapshot")));
         let mut s = settings(vec![Capability::Directory]);
         s.directory_document = None;
         s.live_snapshot = Some(PathBuf::from("/run/xat/live.json"));
@@ -155,7 +164,7 @@ mod tests {
         let servers = mcp_servers(&settings(vec![Capability::Rooms]), Path::new(EXE));
         assert_eq!(
             servers,
-            [McpServer {
+            [McpServer::Stdio {
                 name: "rooms".to_owned(),
                 command: "xmpp-agent-rooms".to_owned(),
                 args: [
@@ -178,7 +187,7 @@ mod tests {
             &settings(vec![Capability::Rooms, Capability::Directory]),
             Path::new(EXE),
         );
-        let names: Vec<_> = both.iter().map(|s| s.name.as_str()).collect();
+        let names: Vec<_> = both.iter().map(|s| s.name()).collect();
         assert_eq!(names, ["rooms", "directory"]);
     }
 
@@ -194,7 +203,10 @@ mod tests {
     fn no_server_should_carry_a_secret_in_its_arguments_or_environment() {
         let s = settings(vec![Capability::Rooms, Capability::Directory]);
         for server in mcp_servers(&s, Path::new(EXE)) {
-            assert!(server.env.is_empty(), "{server:?}");
+            let McpServer::Stdio { env, .. } = &server else {
+                panic!("expected stdio");
+            };
+            assert!(env.is_empty(), "{server:?}");
             let shown = format!("{server:?}");
             assert!(!shown.contains(s.password.expose()), "{shown}");
             assert!(!shown.contains("token"), "{shown}");

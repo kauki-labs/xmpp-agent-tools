@@ -1,9 +1,15 @@
-//! The pure part: decode JSON-RPC lines and `session/update` notifications, build requests.
+//! Public types for ACP sessions: events, configurations, capabilities, and errors.
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
+pub use agent_client_protocol::schema::v1::ToolCallLocation;
+use agent_client_protocol::schema::v1::{
+    ContentBlock, EmbeddedResource, EmbeddedResourceResource, EnvVariable, HttpHeader,
+    ImageContent, McpServerHttp, McpServerSse, McpServerStdio, ResourceLink, TextContent,
+    TextResourceContents,
+};
+use serde_json::Value;
 
 /// What an agent tells the client during a turn.
 #[derive(Debug, Clone, PartialEq)]
@@ -21,10 +27,14 @@ pub enum AgentEvent {
         status: String,
         content: Option<String>,
     },
-    /// The agent waits for [`crate::AcpSession::respond_permission`].
+    /// The agent waits for [`crate::session::AcpSession::respond_permission`].
     Permission {
-        request_id: u64,
-        tool: String,
+        request_id: String,
+        tool_call_id: String,
+        title: String,
+        kind: String,
+        locations: Vec<ToolCallLocation>,
+        raw_input: Value,
         options: Vec<PermOption>,
     },
     Commands(Vec<String>),
@@ -34,26 +44,357 @@ pub enum AgentEvent {
     Exited(String),
 }
 
-/// One choice of a permission request; `kind` is `allow_once`, `allow_always`, `reject_once` or `reject_always`.
-#[derive(Debug, Clone, PartialEq)]
+/// One choice of a permission request.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermOption {
     pub id: String,
     pub name: String,
     pub kind: String,
 }
 
+impl PermOption {
+    pub fn new(id: impl Into<String>, name: impl Into<String>, kind: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            kind: kind.into(),
+        }
+    }
+}
+
+/// Description of an MCP server to provide to the agent session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpServer {
+    Stdio {
+        name: String,
+        command: String,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+    },
+    Http {
+        name: String,
+        url: String,
+        headers: Vec<(String, String)>,
+    },
+    Sse {
+        name: String,
+        url: String,
+        headers: Vec<(String, String)>,
+    },
+}
+
+impl McpServer {
+    pub fn stdio(
+        name: impl Into<String>,
+        command: impl Into<String>,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+    ) -> Self {
+        Self::Stdio {
+            name: name.into(),
+            command: command.into(),
+            args,
+            env,
+        }
+    }
+
+    pub fn http(
+        name: impl Into<String>,
+        url: impl Into<String>,
+        headers: Vec<(String, String)>,
+    ) -> Self {
+        Self::Http {
+            name: name.into(),
+            url: url.into(),
+            headers,
+        }
+    }
+
+    pub fn sse(
+        name: impl Into<String>,
+        url: impl Into<String>,
+        headers: Vec<(String, String)>,
+    ) -> Self {
+        Self::Sse {
+            name: name.into(),
+            url: url.into(),
+            headers,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Stdio { name, .. } => name,
+            Self::Http { name, .. } => name,
+            Self::Sse { name, .. } => name,
+        }
+    }
+}
+
+impl From<McpServer> for agent_client_protocol::schema::v1::McpServer {
+    fn from(s: McpServer) -> Self {
+        match s {
+            McpServer::Stdio {
+                name,
+                command,
+                args,
+                env,
+            } => {
+                let mut stdio = McpServerStdio::new(name, command).args(args);
+                if !env.is_empty() {
+                    let vars: Vec<EnvVariable> = env
+                        .into_iter()
+                        .map(|(k, v)| EnvVariable::new(k, v))
+                        .collect();
+                    stdio = stdio.env(vars);
+                }
+                agent_client_protocol::schema::v1::McpServer::Stdio(stdio)
+            }
+            McpServer::Http { name, url, headers } => {
+                let mut http = McpServerHttp::new(name, url);
+                if !headers.is_empty() {
+                    let hdrs: Vec<HttpHeader> = headers
+                        .into_iter()
+                        .map(|(k, v)| HttpHeader::new(k, v))
+                        .collect();
+                    http = http.headers(hdrs);
+                }
+                agent_client_protocol::schema::v1::McpServer::Http(http)
+            }
+            McpServer::Sse { name, url, headers } => {
+                let mut sse = McpServerSse::new(name, url);
+                if !headers.is_empty() {
+                    let hdrs: Vec<HttpHeader> = headers
+                        .into_iter()
+                        .map(|(k, v)| HttpHeader::new(k, v))
+                        .collect();
+                    sse = sse.headers(hdrs);
+                }
+                agent_client_protocol::schema::v1::McpServer::Sse(sse)
+            }
+        }
+    }
+}
+
+/// A multimodal block for prompts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptBlock {
+    Text(String),
+    Image {
+        data: String,
+        mime_type: String,
+    },
+    Resource {
+        uri: String,
+        text: Option<String>,
+        mime_type: Option<String>,
+    },
+}
+
+impl PromptBlock {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text(text.into())
+    }
+
+    pub fn image(data: impl Into<String>, mime_type: impl Into<String>) -> Self {
+        Self::Image {
+            data: data.into(),
+            mime_type: mime_type.into(),
+        }
+    }
+
+    pub fn resource(
+        uri: impl Into<String>,
+        text: Option<String>,
+        mime_type: Option<String>,
+    ) -> Self {
+        Self::Resource {
+            uri: uri.into(),
+            text,
+            mime_type,
+        }
+    }
+}
+
+impl From<PromptBlock> for ContentBlock {
+    fn from(block: PromptBlock) -> Self {
+        match block {
+            PromptBlock::Text(s) => ContentBlock::Text(TextContent::new(s)),
+            PromptBlock::Image { data, mime_type } => {
+                ContentBlock::Image(ImageContent::new(data, mime_type))
+            }
+            PromptBlock::Resource {
+                uri,
+                text,
+                mime_type,
+            } => {
+                if let Some(txt) = text {
+                    let mut res = TextResourceContents::new(txt, &uri);
+                    if let Some(mt) = mime_type {
+                        res = res.mime_type(mt);
+                    }
+                    ContentBlock::Resource(EmbeddedResource::new(
+                        EmbeddedResourceResource::TextResourceContents(res),
+                    ))
+                } else {
+                    ContentBlock::ResourceLink(ResourceLink::new(&uri, &uri))
+                }
+            }
+        }
+    }
+}
+
+/// Trait for types convertible into a list of ACP `ContentBlock`s.
+pub trait PromptInput {
+    fn into_content_blocks(self) -> Vec<ContentBlock>;
+}
+
+impl PromptInput for &str {
+    fn into_content_blocks(self) -> Vec<ContentBlock> {
+        vec![ContentBlock::Text(TextContent::new(self))]
+    }
+}
+
+impl PromptInput for String {
+    fn into_content_blocks(self) -> Vec<ContentBlock> {
+        vec![ContentBlock::Text(TextContent::new(self))]
+    }
+}
+
+impl PromptInput for PromptBlock {
+    fn into_content_blocks(self) -> Vec<ContentBlock> {
+        vec![self.into()]
+    }
+}
+
+impl PromptInput for Vec<PromptBlock> {
+    fn into_content_blocks(self) -> Vec<ContentBlock> {
+        self.into_iter().map(Into::into).collect()
+    }
+}
+
+impl PromptInput for ContentBlock {
+    fn into_content_blocks(self) -> Vec<ContentBlock> {
+        vec![self]
+    }
+}
+
+impl PromptInput for Vec<ContentBlock> {
+    fn into_content_blocks(self) -> Vec<ContentBlock> {
+        self
+    }
+}
+
+/// Discovered capabilities and metadata of the connected ACP agent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentInfo {
+    pub auth_methods: Vec<String>,
+    pub load_session: bool,
+    pub prompt_capabilities: PromptCapabilitiesInfo,
+    pub mcp_capabilities: McpCapabilitiesInfo,
+    pub modes: ModesInfo,
+    pub config_options: Vec<ConfigOptionInfo>,
+    pub available_commands: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PromptCapabilitiesInfo {
+    pub image: bool,
+    pub embedded_context: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpCapabilitiesInfo {
+    pub http: bool,
+    pub sse: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModesInfo {
+    pub current: Option<String>,
+    pub available: Vec<ModeInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModeInfo {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigOptionInfo {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub current_value: Option<String>,
+    pub options: Vec<String>,
+}
+
+/// Options when creating or attaching to an ACP session.
+#[derive(Debug, Clone, Default)]
+pub struct SessionOptions {
+    pub cwd: Option<PathBuf>,
+    pub mcp_servers: Vec<McpServer>,
+    pub mode: Option<String>,
+    pub config_options: Vec<(String, String)>,
+    pub auth_method: Option<String>,
+    pub load_session_id: Option<String>,
+}
+
+impl SessionOptions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cwd(mut self, path: impl AsRef<Path>) -> Self {
+        self.cwd = Some(path.as_ref().to_path_buf());
+        self
+    }
+
+    pub fn mcp_servers(mut self, servers: Vec<McpServer>) -> Self {
+        self.mcp_servers = servers;
+        self
+    }
+
+    pub fn add_mcp_server(mut self, server: McpServer) -> Self {
+        self.mcp_servers.push(server);
+        self
+    }
+
+    pub fn mode(mut self, mode: impl Into<String>) -> Self {
+        self.mode = Some(mode.into());
+        self
+    }
+
+    pub fn config_option(mut self, id: impl Into<String>, value: impl Into<String>) -> Self {
+        self.config_options.push((id.into(), value.into()));
+        self
+    }
+
+    pub fn auth_method(mut self, method_id: impl Into<String>) -> Self {
+        self.auth_method = Some(method_id.into());
+        self
+    }
+
+    pub fn load_session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.load_session_id = Some(session_id.into());
+        self
+    }
+}
+
 #[derive(Debug)]
 pub enum Error {
     Io(std::io::Error),
-    /// A message that is not valid JSON-RPC or lacks a field this adapter needs.
+    /// A message that violates the protocol or lacks a required field.
     Protocol(String),
-    /// The agent answered a request with an error.
+    /// The agent answered a request with an RPC error.
     Rpc {
         code: i64,
         message: String,
     },
-    /// The agent process is gone.
-    Exited,
+    /// The agent process has exited.
+    Exited(String),
 }
 
 impl fmt::Display for Error {
@@ -62,7 +403,13 @@ impl fmt::Display for Error {
             Error::Io(e) => write!(f, "io: {e}"),
             Error::Protocol(m) => write!(f, "protocol: {m}"),
             Error::Rpc { code, message } => write!(f, "agent error {code}: {message}"),
-            Error::Exited => write!(f, "the agent has exited"),
+            Error::Exited(detail) => {
+                if detail.is_empty() {
+                    write!(f, "the agent process has exited")
+                } else {
+                    write!(f, "the agent process has exited: {detail}")
+                }
+            }
         }
     }
 }
@@ -75,229 +422,18 @@ impl From<std::io::Error> for Error {
     }
 }
 
-/// A decoded line from the agent.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Incoming {
-    Response {
-        id: u64,
-        result: Result<Value, (i64, String)>,
-    },
-    Notification {
-        method: String,
-        params: Value,
-    },
-    Request {
-        id: u64,
-        method: String,
-        params: Value,
-    },
-    /// A request whose id is not an unsigned integer. It cannot be served; the caller answers it with an error that echoes `id`.
-    BadRequest {
-        id: Value,
-    },
-}
-
-/// Decode one line. Ids of requests from the agent must be unsigned integers: the permission reply is keyed by them. A request with
-/// another kind of id (a string, a fraction) decodes to [`Incoming::BadRequest`], so that it can be answered instead of hanging the agent.
-pub fn parse_message(line: &str) -> Result<Incoming, Error> {
-    let v: Value =
-        serde_json::from_str(line).map_err(|e| Error::Protocol(format!("not JSON: {e}")))?;
-    let id = v.get("id").filter(|i| !i.is_null());
-    let method = v.get("method").and_then(Value::as_str);
-    let params = v.get("params").cloned().unwrap_or(Value::Null);
-    match (id, method) {
-        (Some(id), Some(method)) => Ok(match id.as_u64() {
-            Some(n) => Incoming::Request {
-                id: n,
-                method: method.into(),
-                params,
-            },
-            None => Incoming::BadRequest { id: id.clone() },
-        }),
-        (None, Some(method)) => Ok(Incoming::Notification {
-            method: method.into(),
-            params,
-        }),
-        (Some(id), None) => {
-            let id = id
-                .as_u64()
-                .ok_or_else(|| Error::Protocol(format!("response id is not a number: {id}")))?;
-            let result = match v.get("error").filter(|e| !e.is_null()) {
-                Some(e) => Err((
-                    e.get("code").and_then(Value::as_i64).unwrap_or(0),
-                    e.get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                )),
-                None => Ok(v
-                    .get("result")
-                    .cloned()
-                    .ok_or_else(|| Error::Protocol("response without result or error".into()))?),
-            };
-            Ok(Incoming::Response { id, result })
+impl From<agent_client_protocol::Error> for Error {
+    fn from(e: agent_client_protocol::Error) -> Self {
+        if agent_client_protocol::is_incoming_transport_closed(&e)
+            || e.message.contains("transport closed")
+            || e.message.contains("never received")
+        {
+            Error::Exited(e.message)
+        } else {
+            Error::Rpc {
+                code: i32::from(e.code) as i64,
+                message: e.message,
+            }
         }
-        (None, None) => Err(Error::Protocol("neither id nor method".into())),
     }
 }
-
-fn str_at(v: &Value, key: &str) -> Option<String> {
-    v.get(key).and_then(Value::as_str).map(String::from)
-}
-
-/// Decode the `params` of a `session/update` notification; kinds the client does not use give `None`.
-pub fn decode_update(params: &Value) -> Option<AgentEvent> {
-    let u = params.get("update")?;
-    let chunk_text = || str_at(u.get("content")?, "text");
-    match u.get("sessionUpdate")?.as_str()? {
-        "agent_message_chunk" => chunk_text().map(AgentEvent::Text),
-        "agent_thought_chunk" => chunk_text().map(AgentEvent::Thought),
-        "tool_call" => Some(AgentEvent::ToolCall {
-            id: str_at(u, "toolCallId")?,
-            title: str_at(u, "title").unwrap_or_default(),
-            kind: str_at(u, "kind").unwrap_or_else(|| "other".into()),
-            raw_input: u.get("rawInput").cloned().unwrap_or(Value::Null),
-        }),
-        "tool_call_update" => {
-            let texts: Vec<&str> = u
-                .get("content")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter(|c| c.get("type").and_then(Value::as_str) == Some("content"))
-                .filter_map(|c| c.get("content")?.get("text")?.as_str())
-                .collect();
-            Some(AgentEvent::ToolUpdate {
-                id: str_at(u, "toolCallId")?,
-                status: str_at(u, "status").unwrap_or_default(),
-                content: (!texts.is_empty()).then(|| texts.join("\n")),
-            })
-        }
-        "available_commands_update" => Some(AgentEvent::Commands(
-            u.get("availableCommands")?
-                .as_array()?
-                .iter()
-                .filter_map(|c| str_at(c, "name"))
-                .collect(),
-        )),
-        _ => None,
-    }
-}
-
-/// Decode the `params` of a `session/request_permission` request received under JSON-RPC id `id`.
-pub fn decode_permission(id: u64, params: &Value) -> Result<AgentEvent, Error> {
-    let bad = |what: &str| Error::Protocol(format!("permission request: {what}"));
-    let tool = params.get("toolCall").ok_or_else(|| bad("no toolCall"))?;
-    let options = params
-        .get("options")
-        .and_then(Value::as_array)
-        .ok_or_else(|| bad("no options"))?
-        .iter()
-        .map(|o| {
-            Ok(PermOption {
-                id: str_at(o, "optionId").ok_or_else(|| bad("option without optionId"))?,
-                name: str_at(o, "name").unwrap_or_default(),
-                kind: str_at(o, "kind").unwrap_or_default(),
-            })
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
-    Ok(AgentEvent::Permission {
-        request_id: id,
-        tool: str_at(tool, "title").unwrap_or_default(),
-        options,
-    })
-}
-
-/// The `stopReason` of a `session/prompt` result.
-pub fn stop_reason(result: &Value) -> String {
-    str_at(result, "stopReason").unwrap_or_else(|| "unknown".into())
-}
-
-fn request(id: u64, method: &str, params: Value) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
-}
-
-pub fn initialize_request(id: u64) -> Value {
-    request(
-        id,
-        "initialize",
-        json!({
-            "protocolVersion": 1,
-            "clientCapabilities": {},
-            "clientInfo": {"name": "xmpp-agent-acp", "version": env!("CARGO_PKG_VERSION")},
-        }),
-    )
-}
-
-/// A stdio MCP server the agent starts for a session (the `mcpServers` of `session/new`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpServer {
-    pub name: String,
-    pub command: String,
-    pub args: Vec<String>,
-    /// Added to the server's environment. A secret does not belong here.
-    pub env: Vec<(String, String)>,
-}
-
-/// The `mcpServers` array of `session/new` and `session/load`.
-fn mcp_servers_json(servers: &[McpServer]) -> Value {
-    servers
-        .iter()
-        .map(|server| {
-            json!({
-                "name": server.name,
-                "command": server.command,
-                "args": server.args,
-                "env": server
-                    .env
-                    .iter()
-                    .map(|(name, value)| json!({"name": name, "value": value}))
-                    .collect::<Vec<_>>(),
-            })
-        })
-        .collect()
-}
-
-pub fn new_session_request(id: u64, cwd: &Path, servers: &[McpServer]) -> Value {
-    request(
-        id,
-        "session/new",
-        json!({"cwd": cwd.to_string_lossy(), "mcpServers": mcp_servers_json(servers)}),
-    )
-}
-
-pub fn load_session_request(id: u64, session_id: &str, cwd: &Path, servers: &[McpServer]) -> Value {
-    request(
-        id,
-        "session/load",
-        json!({"sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": mcp_servers_json(servers)}),
-    )
-}
-
-pub fn prompt_request(id: u64, session_id: &str, text: &str) -> Value {
-    request(
-        id,
-        "session/prompt",
-        json!({"sessionId": session_id, "prompt": [{"type": "text", "text": text}]}),
-    )
-}
-
-pub fn cancel_notification(session_id: &str) -> Value {
-    json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session_id}})
-}
-
-/// The reply to a permission request: the chosen option, or `None` for cancelled.
-pub fn permission_response(id: u64, option_id: Option<&str>) -> Value {
-    let outcome = match option_id {
-        Some(o) => json!({"outcome": "selected", "optionId": o}),
-        None => json!({"outcome": "cancelled"}),
-    };
-    json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": outcome}})
-}
-
-pub fn error_response(id: impl Into<Value>, code: i64, message: &str) -> Value {
-    json!({"jsonrpc": "2.0", "id": id.into(), "error": {"code": code, "message": message}})
-}
-
-#[cfg(test)]
-mod tests;

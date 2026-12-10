@@ -1,100 +1,160 @@
-//! The process part: spawn the agent, run the JSON-RPC exchange, deliver events.
+//! The session part: connect to an agent over stdio or generic streams using the official ACP SDK.
 //!
-//! One reader task decodes the agent's stdout and is the only producer of events, so `Done` always follows the turn's updates.
-//! Dropping every handle (or calling [`AcpSession::shutdown`]) kills the agent and every process it started: the agent runs in its own
-//! process group (Unix), and the group gets `SIGKILL`.
+//! Spawns or connects an agent, speaks ACP JSON-RPC over the transport, and turns what it sends into [`AgentEvent`]s.
+//! Dropping every handle (or calling [`AcpSession::shutdown`]) kills the agent process group (for stdio) and shuts down
+//! the connection.
 
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::ErrorKind;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::schema::v1::{
+    AuthMethodId, AuthenticateRequest, CancelNotification, ContentBlock, InitializeRequest,
+    LoadSessionRequest, NewSessionRequest, PermissionOptionId, PromptRequest,
+    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    SelectedPermissionOutcome, SessionConfigId, SessionConfigKind, SessionConfigOptionValue,
+    SessionConfigSelectOptions, SessionConfigValueId, SessionModeId, SessionNotification,
+    SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason,
+    ToolCallContent,
+};
+use agent_client_protocol::{Agent, Client, ConnectionTo, Lines, Responder, UntypedMessage};
+use futures::io::{AsyncRead, AsyncWrite};
 use serde_json::Value;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, Command};
+use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
+use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
-use crate::protocol::{self, AgentEvent, Error, Incoming, McpServer};
+use crate::bounded::{
+    MAX_FRAME_SIZE, bounded_incoming_lines, next_bounded_line, outgoing_lines_sink,
+};
+use crate::protocol::{
+    AgentEvent, AgentInfo, ConfigOptionInfo, Error, McpCapabilitiesInfo, ModeInfo, ModesInfo,
+    PermOption, PromptCapabilitiesInfo, PromptInput, SessionOptions,
+};
+pub use crate::transport::{AcpTransport, SpawnConfig};
 
 const EVENT_BUFFER: usize = 1024;
 const STDERR_LINES: usize = 20;
-/// A line from the agent over this many bytes (8 MiB) is dropped, so that a runaway agent cannot fill the memory.
-const MAX_LINE: usize = 8 * 1024 * 1024;
 
-#[derive(Debug, Clone)]
-pub struct SpawnConfig {
-    pub command: String,
-    pub args: Vec<String>,
-    /// Added to the inherited environment.
-    pub env: Vec<(String, String)>,
-    pub cwd: PathBuf,
-    /// The MCP servers the agent starts for the session, given in `session/new` and `session/load`.
-    pub mcp_servers: Vec<McpServer>,
-}
-
-type RpcResult = Result<Value, (i64, String)>;
-
-enum Pending {
-    Call(oneshot::Sender<RpcResult>),
-    /// A `session/prompt`: its response becomes [`AgentEvent::Done`].
-    Prompt,
+struct PromptState {
+    running: bool,
+    queue: VecDeque<PromptRequest>,
 }
 
 struct Shared {
-    stdin: tokio::sync::Mutex<ChildStdin>,
-    next_id: AtomicU64,
-    pending: Mutex<HashMap<u64, Pending>>,
-    kill: Mutex<Option<oneshot::Sender<()>>>,
-    /// Ids of permission requests the client has seen and not answered; `cancel` answers them as cancelled.
-    permissions: Mutex<HashSet<u64>>,
-    /// Set while `session/load` replays history: those updates are dropped, not posted again.
-    replaying: AtomicBool,
+    conn: ConnectionTo<Agent>,
+    pending_permissions: Arc<Mutex<HashMap<String, Responder<RequestPermissionResponse>>>>,
+    shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
+    child_kill_tx: Mutex<Option<oneshot::Sender<()>>>,
+    exit_reason: Arc<Mutex<Option<String>>>,
+    events_tx: mpsc::Sender<AgentEvent>,
+    prompt_state: Mutex<PromptState>,
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        {
+            let mut state = self.prompt_state.lock().unwrap();
+            state.queue.clear();
+        }
+        if let Some(kill) = self.child_kill_tx.lock().unwrap().take() {
+            let _ = kill.send(());
+        }
+        if let Some(shutdown) = self.shutdown_tx.lock().unwrap().take() {
+            let _ = shutdown.send(());
+        }
+        let pending: Vec<(String, Responder<RequestPermissionResponse>)> = {
+            let mut map = self.pending_permissions.lock().unwrap();
+            map.drain().collect()
+        };
+        for (_id, responder) in pending {
+            let _ = responder.respond(RequestPermissionResponse::new(
+                RequestPermissionOutcome::Cancelled,
+            ));
+        }
+    }
 }
 
 impl Shared {
-    async fn write(&self, msg: &Value) -> Result<(), Error> {
-        let mut line = msg.to_string();
-        line.push('\n');
-        let mut stdin = self.stdin.lock().await;
-        let r = async {
-            stdin.write_all(line.as_bytes()).await?;
-            stdin.flush().await
+    fn enqueue_prompt(self: &Arc<Self>, req: PromptRequest) {
+        let mut state = self.prompt_state.lock().unwrap();
+        if state.running {
+            state.queue.push_back(req);
+            return;
         }
-        .await;
-        r.map_err(|e| match e.kind() {
-            ErrorKind::BrokenPipe => Error::Exited,
-            _ => Error::Io(e),
-        })
+        state.running = true;
+        let sent = self.conn.send_request(req);
+        let shared = Arc::clone(self);
+        tokio::spawn(async move {
+            shared.run_prompt_loop(sent).await;
+        });
     }
 
-    fn id(&self) -> u64 {
-        self.next_id.fetch_add(1, Ordering::Relaxed)
-    }
+    async fn run_prompt_loop(
+        self: Arc<Self>,
+        mut sent: agent_client_protocol::SentRequest<
+            agent_client_protocol::schema::v1::PromptResponse,
+        >,
+    ) {
+        loop {
+            let resp_result = sent.block_task().await;
+            match resp_result {
+                Ok(resp) => {
+                    let stop_reason = match resp.stop_reason {
+                        StopReason::EndTurn => "end_turn",
+                        StopReason::MaxTokens => "max_tokens",
+                        StopReason::MaxTurnRequests => "max_turn_requests",
+                        StopReason::Refusal => "refusal",
+                        StopReason::Cancelled => "cancelled",
+                        _ => "end_turn",
+                    };
+                    let _ = self
+                        .events_tx
+                        .send(AgentEvent::Done {
+                            stop_reason: stop_reason.to_string(),
+                        })
+                        .await;
+                }
+                Err(e) => {
+                    if agent_client_protocol::is_incoming_transport_closed(&e)
+                        || e.message.contains("transport closed")
+                        || e.message.contains("never received")
+                    {
+                        let mut lock = self.exit_reason.lock().unwrap();
+                        if lock.is_none() {
+                            *lock = Some(e.message);
+                        }
+                        let mut state = self.prompt_state.lock().unwrap();
+                        state.queue.clear();
+                        state.running = false;
+                        break;
+                    } else {
+                        let _ = self
+                            .events_tx
+                            .send(AgentEvent::Done {
+                                stop_reason: format!("error: {e}"),
+                            })
+                            .await;
+                    }
+                }
+            }
 
-    fn register(&self, id: u64, p: Pending) {
-        self.pending.lock().unwrap().insert(id, p);
-    }
+            let next_req = {
+                let mut state = self.prompt_state.lock().unwrap();
+                if let Some(next) = state.queue.pop_front() {
+                    next
+                } else {
+                    state.running = false;
+                    break;
+                }
+            };
 
-    fn unregister(&self, id: u64) {
-        self.pending.lock().unwrap().remove(&id);
-    }
-
-    async fn call(&self, build: impl FnOnce(u64) -> Value) -> Result<Value, Error> {
-        let id = self.id();
-        let (tx, rx) = oneshot::channel();
-        self.register(id, Pending::Call(tx));
-        if let Err(e) = self.write(&build(id)).await {
-            self.unregister(id);
-            return Err(e);
-        }
-        match rx.await {
-            Ok(Ok(v)) => Ok(v),
-            Ok(Err((code, message))) => Err(Error::Rpc { code, message }),
-            Err(_) => Err(Error::Exited),
+            sent = self.conn.send_request(next_req);
         }
     }
 }
@@ -103,401 +163,653 @@ impl Shared {
 #[derive(Clone)]
 pub struct AcpSession {
     session_id: String,
+    info: AgentInfo,
     shared: Arc<Shared>,
 }
 
 type Spawned = (AcpSession, mpsc::Receiver<AgentEvent>);
 
 impl AcpSession {
-    /// Start the agent, run `initialize` and `session/new`.
-    ///
-    /// There is no timeout: an agent that never answers the handshake keeps this future waiting. Wrap the call in
-    /// [`tokio::time::timeout`]; dropping the future kills the agent.
+    /// Start the agent over stdio and run `initialize` and `session/new`.
     pub async fn spawn(cfg: SpawnConfig) -> Result<Spawned, Error> {
-        let (shared, rx) = start(&cfg)?;
-        shared.call(protocol::initialize_request).await?;
-        let r = shared
-            .call(|id| protocol::new_session_request(id, &cfg.cwd, &cfg.mcp_servers))
-            .await?;
-        let session_id = r
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| Error::Protocol("session/new result has no sessionId".into()))?
-            .to_string();
-        Ok((AcpSession { session_id, shared }, rx))
+        let cwd = cfg.cwd.clone();
+        let mcp = cfg.mcp_servers.clone();
+        let options = SessionOptions::new().cwd(cwd).mcp_servers(mcp);
+        let (session, _info, rx) = Self::connect(AcpTransport::stdio(cfg), options).await?;
+        Ok((session, rx))
     }
 
-    /// Start the agent and `session/load` an existing session. The history the agent replays is dropped.
-    /// Like [`AcpSession::spawn`], it has no timeout of its own.
+    /// Start the agent over stdio and `session/load` an existing session. Replayed history is dropped.
     pub async fn load(cfg: SpawnConfig, session_id: &str) -> Result<Spawned, Error> {
-        let (shared, rx) = start(&cfg)?;
-        shared.call(protocol::initialize_request).await?;
-        shared.replaying.store(true, Ordering::SeqCst);
-        shared
-            .call(|id| protocol::load_session_request(id, session_id, &cfg.cwd, &cfg.mcp_servers))
-            .await?;
-        Ok((
-            AcpSession {
-                session_id: session_id.to_string(),
-                shared,
+        let cwd = cfg.cwd.clone();
+        let mcp = cfg.mcp_servers.clone();
+        let options = SessionOptions::new()
+            .cwd(cwd)
+            .mcp_servers(mcp)
+            .load_session_id(session_id);
+        let (session, _info, rx) = Self::connect(AcpTransport::stdio(cfg), options).await?;
+        Ok((session, rx))
+    }
+
+    /// Load an existing session over any supported [`AcpTransport`].
+    pub async fn load_over(
+        transport: AcpTransport,
+        mut options: SessionOptions,
+        session_id: &str,
+    ) -> Result<(AcpSession, AgentInfo, mpsc::Receiver<AgentEvent>), Error> {
+        options.load_session_id = Some(session_id.to_string());
+        Self::connect(transport, options).await
+    }
+
+    /// Connect to an agent using the given transport and options, discovering capabilities during initialization.
+    pub async fn connect(
+        transport: AcpTransport,
+        options: SessionOptions,
+    ) -> Result<(AcpSession, AgentInfo, mpsc::Receiver<AgentEvent>), Error> {
+        let (outgoing, incoming, child_kill_tx, kill_trigger) = match transport {
+            AcpTransport::Stdio(cfg) => {
+                let mut child = Command::new(&cfg.command)
+                    .args(&cfg.args)
+                    .envs(cfg.env.iter().map(|(k, v)| (k, v)))
+                    .current_dir(&cfg.cwd)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .process_group(0)
+                    .kill_on_drop(true)
+                    .spawn()?;
+
+                let pid = child.id();
+                let stdin = child.stdin.take().expect("stdin is piped");
+                let stdout = child.stdout.take().expect("stdout is piped");
+                let stderr = child.stderr.take().expect("stderr is piped");
+
+                let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
+                let (exit_tx, exit_rx) = oneshot::channel::<String>();
+
+                tokio::spawn(async move {
+                    let why = tokio::select! {
+                        status = child.wait() => match status {
+                            Ok(s) => format!("the agent exited: {s}"),
+                            Err(e) => format!("waiting for the agent failed: {e}"),
+                        },
+                        _ = &mut kill_rx => {
+                            kill_group(pid);
+                            let _ = child.kill().await;
+                            "the agent was stopped".to_string()
+                        }
+                    };
+                    let _ = exit_tx.send(why);
+                });
+
+                let tail = Arc::new(Mutex::new(VecDeque::<String>::new()));
+                let tail_w = tail.clone();
+                let stderr_task = tokio::spawn(async move {
+                    let mut reader = futures::io::BufReader::new(stderr.compat());
+                    while let Ok(Some(line)) = next_bounded_line(&mut reader, MAX_FRAME_SIZE).await
+                    {
+                        let crate::bounded::Line::Text(l) = line else {
+                            continue;
+                        };
+                        let mut t = tail_w.lock().unwrap();
+                        if t.len() == STDERR_LINES {
+                            t.pop_front();
+                        }
+                        t.push_back(l);
+                    }
+                });
+
+                let outgoing: Box<dyn AsyncWrite + Unpin + Send> = Box::new(stdin.compat_write());
+                let incoming: Box<dyn AsyncRead + Unpin + Send> = Box::new(stdout.compat());
+
+                let trigger = StdioExitTrigger {
+                    exit_rx,
+                    stderr_task,
+                    tail,
+                };
+
+                (outgoing, incoming, Some(kill_tx), Some(trigger))
+            }
+            AcpTransport::Stream { read, write } => {
+                let outgoing: Box<dyn AsyncWrite + Unpin + Send> = write;
+                let incoming: Box<dyn AsyncRead + Unpin + Send> = read;
+                (outgoing, incoming, None, None)
+            }
+        };
+
+        let lines = Lines::new(
+            outgoing_lines_sink(outgoing),
+            bounded_incoming_lines(incoming, MAX_FRAME_SIZE),
+        );
+        let (events_tx, events_rx) = mpsc::channel(EVENT_BUFFER);
+        let pending_permissions = Arc::new(Mutex::new(HashMap::new()));
+        let replaying = Arc::new(AtomicBool::new(false));
+
+        let tx_notif = events_tx.clone();
+        let replaying_notif = replaying.clone();
+        let notif_handler = async move |notif: SessionNotification, _cx| {
+            if replaying_notif.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            match notif.update {
+                SessionUpdate::AgentMessageChunk(chunk) => {
+                    if let ContentBlock::Text(t) = chunk.content {
+                        let _ = tx_notif.send(AgentEvent::Text(t.text)).await;
+                    }
+                }
+                SessionUpdate::AgentThoughtChunk(chunk) => {
+                    if let ContentBlock::Text(t) = chunk.content {
+                        let _ = tx_notif.send(AgentEvent::Thought(t.text)).await;
+                    }
+                }
+                SessionUpdate::ToolCall(tc) => {
+                    let kind = serde_json::to_value(tc.kind)
+                        .and_then(serde_json::from_value)
+                        .unwrap_or_else(|_| "other".to_string());
+                    let _ = tx_notif
+                        .send(AgentEvent::ToolCall {
+                            id: tc.tool_call_id.0.to_string(),
+                            title: tc.title,
+                            kind,
+                            raw_input: tc.raw_input.unwrap_or(Value::Null),
+                        })
+                        .await;
+                }
+                SessionUpdate::ToolCallUpdate(tcu) => {
+                    let status = tcu
+                        .fields
+                        .status
+                        .and_then(|s| serde_json::to_value(s).ok())
+                        .and_then(|v| serde_json::from_value(v).ok())
+                        .unwrap_or_else(|| "pending".to_string());
+                    let content = tcu.fields.content.and_then(|c| {
+                        c.into_iter().find_map(|item| match item {
+                            ToolCallContent::Content(c) => match c.content {
+                                ContentBlock::Text(t) => Some(t.text),
+                                _ => None,
+                            },
+                            _ => None,
+                        })
+                    });
+                    let _ = tx_notif
+                        .send(AgentEvent::ToolUpdate {
+                            id: tcu.tool_call_id.0.to_string(),
+                            status,
+                            content,
+                        })
+                        .await;
+                }
+                SessionUpdate::AvailableCommandsUpdate(cmds) => {
+                    let names = cmds
+                        .available_commands
+                        .into_iter()
+                        .map(|c| c.name)
+                        .collect();
+                    let _ = tx_notif.send(AgentEvent::Commands(names)).await;
+                }
+                _ => {}
+            }
+            Ok(())
+        };
+
+        let tx_perm = events_tx.clone();
+        let pending_perm = pending_permissions.clone();
+        let req_handler = async move |req: RequestPermissionRequest,
+                                      responder: Responder<RequestPermissionResponse>,
+                                      _cx| {
+            if matches!(
+                responder.id(),
+                agent_client_protocol::schema::v1::RequestId::Str(_)
+            ) {
+                let _ =
+                    responder.respond_with_error(agent_client_protocol::Error::invalid_request());
+                return Ok(());
+            }
+
+            if req.options.is_empty() {
+                let _ = responder.respond(RequestPermissionResponse::new(
+                    RequestPermissionOutcome::Cancelled,
+                ));
+                return Ok(());
+            }
+
+            let request_id = responder.id().to_string();
+            let tool_call_id = req.tool_call.tool_call_id.0.to_string();
+            let title = req.tool_call.fields.title.unwrap_or_default();
+            let kind = req
+                .tool_call
+                .fields
+                .kind
+                .and_then(|k| serde_json::to_value(k).ok())
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_else(|| "other".to_string());
+            let locations = req.tool_call.fields.locations.unwrap_or_default();
+            let raw_input = req.tool_call.fields.raw_input.unwrap_or(Value::Null);
+            let options: Vec<PermOption> = req
+                .options
+                .into_iter()
+                .map(|opt| {
+                    let kind = serde_json::to_value(opt.kind)
+                        .and_then(serde_json::from_value)
+                        .unwrap_or_else(|_| "allow_once".to_string());
+                    PermOption::new(opt.option_id.0.to_string(), opt.name, kind)
+                })
+                .collect();
+
+            pending_perm
+                .lock()
+                .unwrap()
+                .insert(request_id.clone(), responder);
+            let _ = tx_perm
+                .send(AgentEvent::Permission {
+                    request_id,
+                    tool_call_id,
+                    title,
+                    kind,
+                    locations,
+                    raw_input,
+                    options,
+                })
+                .await;
+            Ok(())
+        };
+
+        let fallback_handler =
+            async move |req: UntypedMessage, responder: Responder<serde_json::Value>, _cx| {
+                let _ = responder.respond_with_error(
+                    agent_client_protocol::Error::method_not_found().data(req.method),
+                );
+                Ok(())
+            };
+
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+
+        let mut client_task = tokio::spawn(async move {
+            Client
+                .builder()
+                .on_receive_notification(
+                    notif_handler,
+                    agent_client_protocol::on_receive_notification!(),
+                )
+                .on_receive_request(req_handler, agent_client_protocol::on_receive_request!())
+                .on_receive_request(
+                    fallback_handler,
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .connect_with(lines, |conn: ConnectionTo<Agent>| async move {
+                    if ready_tx.send(conn).is_err() {
+                        return Ok(());
+                    }
+                    let _ = shutdown_rx.await;
+                    Ok(())
+                })
+                .await
+        });
+
+        let conn = tokio::select! {
+            conn_res = ready_rx => match conn_res {
+                Ok(conn) => conn,
+                Err(_) => {
+                    match client_task.await {
+                        Ok(Err(e)) => return Err(Error::from(e)),
+                        Ok(Ok(())) => return Err(Error::Exited("connection closed during startup".into())),
+                        Err(e) => return Err(Error::Protocol(format!("client task error: {e}"))),
+                    }
+                }
             },
-            rx,
-        ))
+            task_res = &mut client_task => {
+                match task_res {
+                    Ok(Err(e)) => return Err(Error::from(e)),
+                    Ok(Ok(())) => return Err(Error::Exited("connection closed during startup".into())),
+                    Err(e) => return Err(Error::Protocol(format!("client task error: {e}"))),
+                }
+            }
+        };
+
+        // Initialize agent handshake (advertising {} client capabilities)
+        let init_resp = conn
+            .send_request(InitializeRequest::new(ProtocolVersion::V1))
+            .block_task()
+            .await?;
+
+        // Authenticate if requested
+        if let Some(auth_method) = &options.auth_method {
+            conn.send_request(AuthenticateRequest::new(AuthMethodId::new(
+                auth_method.clone(),
+            )))
+            .block_task()
+            .await?;
+        }
+
+        let cwd = options
+            .cwd
+            .clone()
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")));
+
+        let mcp_servers_schema: Vec<agent_client_protocol::schema::v1::McpServer> = options
+            .mcp_servers
+            .clone()
+            .into_iter()
+            .map(Into::into)
+            .collect();
+
+        let (session_id, modes, config_opts) = if let Some(load_id) = &options.load_session_id {
+            replaying.store(true, Ordering::SeqCst);
+            let mut req = LoadSessionRequest::new(load_id.clone(), cwd);
+            if !mcp_servers_schema.is_empty() {
+                req = req.mcp_servers(mcp_servers_schema);
+            }
+            let load_res = conn.send_request(req).block_task().await;
+            replaying.store(false, Ordering::SeqCst);
+            let load_resp = load_res?;
+            (load_id.clone(), load_resp.modes, load_resp.config_options)
+        } else {
+            let req = NewSessionRequest::new(cwd).mcp_servers(mcp_servers_schema);
+            let new_resp = conn.send_request(req).block_task().await?;
+            (
+                new_resp.session_id.0.to_string(),
+                new_resp.modes,
+                new_resp.config_options,
+            )
+        };
+
+        // Discover AgentInfo
+        let modes_info = if let Some(m) = modes {
+            ModesInfo {
+                current: Some(m.current_mode_id.0.to_string()),
+                available: m
+                    .available_modes
+                    .into_iter()
+                    .map(|mode| ModeInfo {
+                        id: mode.id.0.to_string(),
+                        name: mode.name,
+                        description: mode.description,
+                    })
+                    .collect(),
+            }
+        } else {
+            ModesInfo::default()
+        };
+
+        let config_options_info = if let Some(opts) = config_opts {
+            opts.into_iter()
+                .map(|opt| {
+                    let (current_value, options) = match &opt.kind {
+                        SessionConfigKind::Select(sel) => {
+                            let opt_ids = match &sel.options {
+                                SessionConfigSelectOptions::Ungrouped(opts) => {
+                                    opts.iter().map(|o| o.value.0.to_string()).collect()
+                                }
+                                SessionConfigSelectOptions::Grouped(groups) => groups
+                                    .iter()
+                                    .flat_map(|g| g.options.iter().map(|o| o.value.0.to_string()))
+                                    .collect(),
+                                _ => Vec::new(),
+                            };
+                            (Some(sel.current_value.0.to_string()), opt_ids)
+                        }
+                        SessionConfigKind::Boolean(b) => (
+                            Some(b.current_value.to_string()),
+                            vec!["true".to_string(), "false".to_string()],
+                        ),
+                        _ => (None, Vec::new()),
+                    };
+                    ConfigOptionInfo {
+                        id: opt.id.0.to_string(),
+                        name: opt.name,
+                        description: opt.description,
+                        current_value,
+                        options,
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let info = AgentInfo {
+            auth_methods: init_resp
+                .auth_methods
+                .into_iter()
+                .map(|m| m.id().0.to_string())
+                .collect(),
+            load_session: init_resp.agent_capabilities.load_session,
+            prompt_capabilities: PromptCapabilitiesInfo {
+                image: init_resp.agent_capabilities.prompt_capabilities.image,
+                embedded_context: init_resp
+                    .agent_capabilities
+                    .prompt_capabilities
+                    .embedded_context,
+            },
+            mcp_capabilities: McpCapabilitiesInfo {
+                http: init_resp.agent_capabilities.mcp_capabilities.http,
+                sse: init_resp.agent_capabilities.mcp_capabilities.sse,
+            },
+            modes: modes_info,
+            config_options: config_options_info,
+            available_commands: Vec::new(),
+        };
+
+        let exit_reason = Arc::new(Mutex::new(None));
+
+        let session = AcpSession {
+            session_id: session_id.clone(),
+            info: info.clone(),
+            shared: Arc::new(Shared {
+                conn,
+                pending_permissions,
+                shutdown_tx: Mutex::new(Some(shutdown_tx)),
+                child_kill_tx: Mutex::new(child_kill_tx),
+                exit_reason: exit_reason.clone(),
+                events_tx: events_tx.clone(),
+                prompt_state: Mutex::new(PromptState {
+                    running: false,
+                    queue: VecDeque::new(),
+                }),
+            }),
+        };
+
+        // Apply initial mode and config options if provided
+        if let Some(mode) = &options.mode {
+            session.set_mode(mode).await?;
+        }
+        for (k, v) in &options.config_options {
+            session.set_config_option(k, v).await?;
+        }
+
+        // Spawn watcher for exit reporting
+        if let Some(mut trigger) = kill_trigger {
+            let events_tx_exit = events_tx.clone();
+            let exit_reason_exit = exit_reason.clone();
+            tokio::spawn(async move {
+                let mut client_task = client_task;
+                let why = tokio::select! {
+                    res = &mut trigger.exit_rx => {
+                        res.unwrap_or_else(|_| "the agent closed its output".into())
+                    }
+                    _ = &mut client_task => {
+                        timeout(Duration::from_secs(5), trigger.exit_rx)
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            .unwrap_or_else(|| "the agent closed its output".into())
+                    }
+                };
+                let _ = timeout(Duration::from_secs(1), trigger.stderr_task).await;
+                let stderr = trigger
+                    .tail
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let msg = if stderr.is_empty() {
+                    why
+                } else {
+                    format!("{why}; stderr: {stderr}")
+                };
+                {
+                    let mut lock = exit_reason_exit.lock().unwrap();
+                    *lock = Some(msg.clone());
+                }
+                let _ = events_tx_exit.send(AgentEvent::Exited(msg)).await;
+            });
+        } else {
+            let events_tx_exit = events_tx.clone();
+            let exit_reason_exit = exit_reason.clone();
+            tokio::spawn(async move {
+                let res = client_task.await;
+                let detail = match res {
+                    Ok(Ok(())) => "the connection closed".to_string(),
+                    Ok(Err(e)) => format!("the connection closed with error: {e}"),
+                    Err(e) => format!("client task join error: {e}"),
+                };
+                {
+                    let mut lock = exit_reason_exit.lock().unwrap();
+                    *lock = Some(detail.clone());
+                }
+                let _ = events_tx_exit.send(AgentEvent::Exited(detail)).await;
+            });
+        }
+
+        Ok((session, info, events_rx))
     }
 
     pub fn session_id(&self) -> &str {
         &self.session_id
     }
 
-    /// Send a prompt. It returns once the prompt is written; the turn's events follow on the channel and end with `Done`.
-    /// A prompt sent mid-turn is queued by the agent.
-    pub async fn prompt(&self, text: &str) -> Result<(), Error> {
-        let id = self.shared.id();
-        self.shared.register(id, Pending::Prompt);
-        let msg = protocol::prompt_request(id, &self.session_id, text);
-        if let Err(e) = self.shared.write(&msg).await {
-            self.shared.unregister(id);
-            return Err(e);
-        }
+    pub fn info(&self) -> &AgentInfo {
+        &self.info
+    }
+
+    /// Authenticate against the agent with the specified authentication method.
+    pub async fn authenticate(&self, method_id: impl Into<String>) -> Result<(), Error> {
+        let req = AuthenticateRequest::new(AuthMethodId::new(method_id.into()));
+        self.shared.conn.send_request(req).block_task().await?;
         Ok(())
     }
 
-    /// Cancel the running turn. A permission request the agent still waits on is answered as cancelled, as ACP requires.
+    /// Send a prompt. It returns once the request is submitted; turn events stream on the event channel, ending with `Done`.
+    pub async fn prompt(&self, input: impl PromptInput) -> Result<(), Error> {
+        if let Some(reason) = &*self.shared.exit_reason.lock().unwrap() {
+            return Err(Error::Exited(reason.clone()));
+        }
+        let blocks = input.into_content_blocks();
+        let req = PromptRequest::new(self.session_id.clone(), blocks);
+        self.shared.enqueue_prompt(req);
+        Ok(())
+    }
+
+    /// Switch the active session mode.
+    pub async fn set_mode(&self, mode_id: impl Into<String>) -> Result<(), Error> {
+        let req =
+            SetSessionModeRequest::new(self.session_id.clone(), SessionModeId::new(mode_id.into()));
+        self.shared.conn.send_request(req).block_task().await?;
+        Ok(())
+    }
+
+    /// Set a session configuration option value.
+    pub async fn set_config_option(
+        &self,
+        config_id: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Result<(), Error> {
+        let val_str = value.into();
+        let req = SetSessionConfigOptionRequest::new(
+            self.session_id.clone(),
+            SessionConfigId::new(config_id.into()),
+            SessionConfigOptionValue::value_id(SessionConfigValueId::new(val_str)),
+        );
+        self.shared.conn.send_request(req).block_task().await?;
+        Ok(())
+    }
+
+    /// Cancel the running turn. All pending permission requests are answered as cancelled.
     pub async fn cancel(&self) -> Result<(), Error> {
-        self.shared
-            .write(&protocol::cancel_notification(&self.session_id))
-            .await?;
-        let waiting: Vec<u64> = self.shared.permissions.lock().unwrap().drain().collect();
-        for request_id in waiting {
-            self.shared
-                .write(&protocol::permission_response(request_id, None))
-                .await?;
+        let notif = CancelNotification::new(self.session_id.clone());
+        let _ = self.shared.conn.send_notification(notif);
+        let pending: Vec<(String, Responder<RequestPermissionResponse>)> = {
+            let mut map = self.shared.pending_permissions.lock().unwrap();
+            map.drain().collect()
+        };
+        for (_id, responder) in pending {
+            let _ = responder.respond(RequestPermissionResponse::new(
+                RequestPermissionOutcome::Cancelled,
+            ));
         }
         Ok(())
     }
 
-    /// Answer an [`AgentEvent::Permission`]: the chosen option id, or `None` for cancelled.
+    /// Answer an [`AgentEvent::Permission`] request: the chosen option id, or `None` for cancelled.
     pub async fn respond_permission(
         &self,
-        request_id: u64,
+        request_id: impl AsRef<str>,
         option_id: Option<&str>,
     ) -> Result<(), Error> {
-        self.shared.permissions.lock().unwrap().remove(&request_id);
-        self.shared
-            .write(&protocol::permission_response(request_id, option_id))
-            .await
+        let responder = self
+            .shared
+            .pending_permissions
+            .lock()
+            .unwrap()
+            .remove(request_id.as_ref());
+        if let Some(responder) = responder {
+            let outcome = match option_id {
+                Some(opt) => RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                    PermissionOptionId::new(opt),
+                )),
+                None => RequestPermissionOutcome::Cancelled,
+            };
+            responder.respond(RequestPermissionResponse::new(outcome))?;
+        }
+        Ok(())
     }
 
-    /// Kill the agent. The channel then yields `Exited`.
+    /// Kill or close the agent connection.
     pub async fn shutdown(&self) {
-        if let Some(kill) = self.shared.kill.lock().unwrap().take() {
+        {
+            let mut state = self.shared.prompt_state.lock().unwrap();
+            state.queue.clear();
+        }
+        {
+            let mut lock = self.shared.exit_reason.lock().unwrap();
+            if lock.is_none() {
+                *lock = Some("the session was stopped".into());
+            }
+        }
+        if let Some(kill) = self.shared.child_kill_tx.lock().unwrap().take() {
             let _ = kill.send(());
         }
+        if let Some(shutdown) = self.shared.shutdown_tx.lock().unwrap().take() {
+            let _ = shutdown.send(());
+        }
+        let pending: Vec<(String, Responder<RequestPermissionResponse>)> = {
+            let mut map = self.shared.pending_permissions.lock().unwrap();
+            map.drain().collect()
+        };
+        for (_id, responder) in pending {
+            let _ = responder.respond(RequestPermissionResponse::new(
+                RequestPermissionOutcome::Cancelled,
+            ));
+        }
     }
 }
 
-fn start(cfg: &SpawnConfig) -> Result<(Arc<Shared>, mpsc::Receiver<AgentEvent>), Error> {
-    let mut child = Command::new(&cfg.command)
-        .args(&cfg.args)
-        .envs(cfg.env.iter().map(|(k, v)| (k, v)))
-        .current_dir(&cfg.cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // Its own process group, so that a kill reaches a wrapper's children (`npx`, a shell script) too.
-        .process_group(0)
-        .kill_on_drop(true)
-        .spawn()?;
-    let pid = child.id();
-    let stdin = child.stdin.take().expect("stdin is piped");
-    let stdout = child.stdout.take().expect("stdout is piped");
-    let stderr = child.stderr.take().expect("stderr is piped");
-
-    let (kill_tx, kill_rx) = oneshot::channel::<()>();
-    let (exit_tx, exit_rx) = oneshot::channel::<String>();
-    tokio::spawn(async move {
-        let why = tokio::select! {
-            status = child.wait() => match status {
-                Ok(s) => format!("the agent exited: {s}"),
-                Err(e) => format!("waiting for the agent failed: {e}"),
-            },
-            // Also fires when every handle is dropped.
-            _ = kill_rx => {
-                kill_group(pid);
-                let _ = child.kill().await;
-                "the agent was stopped".to_string()
-            }
-        };
-        let _ = exit_tx.send(why);
-    });
-
-    let tail = Arc::new(Mutex::new(VecDeque::<String>::new()));
-    let tail_w = tail.clone();
-    let stderr_task = tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr);
-        while let Ok(Some(line)) = next_line(&mut lines, MAX_LINE).await {
-            let Line::Text(l) = line else { continue };
-            let mut t = tail_w.lock().unwrap();
-            if t.len() == STDERR_LINES {
-                t.pop_front();
-            }
-            t.push_back(l);
-        }
-    });
-
-    let shared = Arc::new(Shared {
-        stdin: tokio::sync::Mutex::new(stdin),
-        next_id: AtomicU64::new(1),
-        pending: Mutex::new(HashMap::new()),
-        kill: Mutex::new(Some(kill_tx)),
-        permissions: Mutex::new(HashSet::new()),
-        replaying: AtomicBool::new(false),
-    });
-    let (tx, rx) = mpsc::channel(EVENT_BUFFER);
-    tokio::spawn(read_loop(
-        Arc::downgrade(&shared),
-        stdout,
-        tx,
-        exit_rx,
-        stderr_task,
-        tail,
-    ));
-    Ok((shared, rx))
-}
-
-async fn read_loop(
-    shared: Weak<Shared>,
-    stdout: tokio::process::ChildStdout,
-    tx: mpsc::Sender<AgentEvent>,
+struct StdioExitTrigger {
     exit_rx: oneshot::Receiver<String>,
     stderr_task: tokio::task::JoinHandle<()>,
     tail: Arc<Mutex<VecDeque<String>>>,
-) {
-    let mut lines = BufReader::new(stdout);
-    while let Ok(Some(line)) = next_line(&mut lines, MAX_LINE).await {
-        let Line::Text(line) = line else { continue };
-        let Some(sh) = shared.upgrade() else { return };
-        let Ok(msg) = protocol::parse_message(&line) else {
-            continue;
-        };
-        let event = match msg {
-            Incoming::Response { id, result } => {
-                let pending = sh.pending.lock().unwrap().remove(&id);
-                match pending {
-                    Some(Pending::Call(reply)) => {
-                        sh.replaying.store(false, Ordering::SeqCst);
-                        let _ = reply.send(result);
-                        None
-                    }
-                    Some(Pending::Prompt) => {
-                        // The turn is over, so a permission request it left open is moot.
-                        sh.permissions.lock().unwrap().clear();
-                        Some(AgentEvent::Done {
-                            stop_reason: match result {
-                                Ok(v) => protocol::stop_reason(&v),
-                                Err((_, message)) => format!("error: {message}"),
-                            },
-                        })
-                    }
-                    None => None,
-                }
-            }
-            Incoming::Notification { method, params } => {
-                if method == "session/update" && !sh.replaying.load(Ordering::SeqCst) {
-                    protocol::decode_update(&params)
-                } else {
-                    None
-                }
-            }
-            Incoming::Request { id, method, params } => {
-                if method == "session/request_permission" {
-                    match protocol::decode_permission(id, &params) {
-                        Ok(ev) => {
-                            sh.permissions.lock().unwrap().insert(id);
-                            Some(ev)
-                        }
-                        // Fail closed: a request this adapter cannot read is cancelled.
-                        Err(_) => {
-                            let _ = sh.write(&protocol::permission_response(id, None)).await;
-                            None
-                        }
-                    }
-                } else {
-                    let _ = sh
-                        .write(&protocol::error_response(id, -32601, "method not found"))
-                        .await;
-                    None
-                }
-            }
-            Incoming::BadRequest { id } => {
-                let reply =
-                    protocol::error_response(id, -32600, "request id must be an unsigned integer");
-                let _ = sh.write(&reply).await;
-                None
-            }
-        };
-        drop(sh);
-        if let Some(ev) = event
-            && tx.send(ev).await.is_err()
-        {
-            return;
-        }
-    }
-    if let Some(sh) = shared.upgrade() {
-        sh.pending.lock().unwrap().clear();
-    }
-    let why = timeout(Duration::from_secs(5), exit_rx)
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_else(|| "the agent closed its output".into());
-    let _ = timeout(Duration::from_secs(1), stderr_task).await;
-    let stderr = tail
-        .lock()
-        .unwrap()
-        .iter()
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("\n");
-    let msg = if stderr.is_empty() {
-        why
-    } else {
-        format!("{why}; stderr: {stderr}")
-    };
-    let _ = tx.send(AgentEvent::Exited(msg)).await;
 }
 
-/// Kill the process group of the agent (`pid` is also its group id). Nothing to do where there are no process groups.
+/// Kill the process group of the agent (`pid` is also its group id).
 fn kill_group(pid: Option<u32>) {
     #[cfg(unix)]
     if let Some(group) = pid.and_then(|p| i32::try_from(p).ok()) {
-        // SAFETY: `kill(2)` takes two integers and touches no memory; the negative pid names the group of our own child.
-        // An error (the group is already gone) needs no handling.
+        // SAFETY: `kill(2)` takes two integers and touches no memory; negative pid names the group of our child.
         let _ = unsafe { libc::kill(-group, libc::SIGKILL) };
     }
     #[cfg(not(unix))]
     let _ = pid;
-}
-
-/// One line of the agent's output.
-enum Line {
-    Text(String),
-    /// The line was longer than the limit; it was read to its end and dropped.
-    TooLong,
-}
-
-/// Read one line without its newline. Bytes that are not UTF-8 become U+FFFD, so a bad byte costs one line, not the stream. A line over
-/// `max` bytes gives [`Line::TooLong`] and its bytes are not kept. `None` is the end of the stream.
-async fn next_line<R: AsyncBufRead + Unpin>(
-    reader: &mut R,
-    max: usize,
-) -> std::io::Result<Option<Line>> {
-    let mut line = Vec::new();
-    let mut too_long = false;
-    let mut any = false;
-    loop {
-        let chunk = reader.fill_buf().await?;
-        if chunk.is_empty() {
-            return Ok(any.then(|| finish(line, too_long)));
-        }
-        any = true;
-        let newline = chunk.iter().position(|b| *b == b'\n');
-        let (body, used) = match newline {
-            Some(i) => (&chunk[..i], i + 1),
-            None => (chunk, chunk.len()),
-        };
-        if !too_long {
-            if line.len() + body.len() > max {
-                too_long = true;
-                line = Vec::new();
-            } else {
-                line.extend_from_slice(body);
-            }
-        }
-        reader.consume(used);
-        if newline.is_some() {
-            return Ok(Some(finish(line, too_long)));
-        }
-    }
-}
-
-fn finish(mut line: Vec<u8>, too_long: bool) -> Line {
-    if too_long {
-        return Line::TooLong;
-    }
-    if line.last() == Some(&b'\r') {
-        line.pop();
-    }
-    Line::Text(String::from_utf8_lossy(&line).into_owned())
-}
-
-#[cfg(test)]
-mod lines {
-    use super::*;
-
-    async fn all(input: &[u8], max: usize) -> Vec<Option<String>> {
-        let mut reader = input;
-        let mut out = vec![];
-        while let Some(line) = next_line(&mut reader, max).await.unwrap() {
-            out.push(match line {
-                Line::Text(t) => Some(t),
-                Line::TooLong => None,
-            });
-        }
-        out
-    }
-
-    #[tokio::test]
-    async fn next_line_should_split_on_newlines_and_strip_a_carriage_return() {
-        assert_eq!(
-            all(b"a\nb\r\n\nc", 100).await,
-            vec![
-                Some("a".into()),
-                Some("b".into()),
-                Some("".into()),
-                Some("c".into())
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn next_line_should_return_none_when_the_stream_is_empty() {
-        assert_eq!(all(b"", 100).await, vec![]);
-    }
-
-    #[tokio::test]
-    async fn next_line_should_keep_a_line_of_exactly_the_limit() {
-        assert_eq!(
-            all(b"abcd\nx\n", 4).await,
-            vec![Some("abcd".into()), Some("x".into())]
-        );
-    }
-
-    #[tokio::test]
-    async fn next_line_should_drop_a_line_over_the_limit_and_read_on() {
-        assert_eq!(all(b"abcde\nx\n", 4).await, vec![None, Some("x".into())]);
-        assert_eq!(all(b"abcdefgh", 4).await, vec![None]);
-    }
-
-    #[tokio::test]
-    async fn next_line_should_replace_bytes_that_are_not_utf8() {
-        assert_eq!(
-            all(b"a\xffb\nok\n", 100).await,
-            vec![Some("a\u{fffd}b".into()), Some("ok".into())]
-        );
-    }
-
-    #[tokio::test]
-    async fn next_line_should_join_a_line_that_spans_several_reads() {
-        let (mut tx, rx) = tokio::io::duplex(4);
-        tokio::spawn(async move {
-            tx.write_all(b"hello w").await.unwrap();
-            tx.write_all(b"orld\nnext\n").await.unwrap();
-        });
-        let mut reader = BufReader::with_capacity(3, rx);
-        let first = next_line(&mut reader, 100).await.unwrap();
-        assert!(matches!(first, Some(Line::Text(t)) if t == "hello world"));
-        let second = next_line(&mut reader, 100).await.unwrap();
-        assert!(matches!(second, Some(Line::Text(t)) if t == "next"));
-    }
 }

@@ -65,8 +65,10 @@ fn next(rx: &Receiver<Value>, wait: Duration) -> Option<Value> {
 fn reply_to(rx: &Receiver<Value>, id: &Value) -> Value {
     loop {
         let Some(m) = next(rx, Duration::from_secs(5)) else {
+            eprintln!("fake_agent timed out waiting for id: {id}");
             std::process::exit(1)
         };
+        eprintln!("fake_agent received: {m}");
         if m["id"] == *id && m.get("method").is_none() {
             return m;
         }
@@ -143,11 +145,14 @@ fn turn(id: &Value, prompt: &str, rx: &Receiver<Value>) {
                 "sessionId":"fake-1","toolCall":{"toolCallId":"t3","title":"no options"}}}),
             );
             let m = reply_to(rx, &json!(101));
-            text(if m["result"]["outcome"]["outcome"] == "cancelled" {
-                "denied"
-            } else {
-                "not denied"
-            });
+            text(
+                if m["result"]["outcome"]["outcome"] == "cancelled" || m["error"]["code"] == -32602
+                {
+                    "denied"
+                } else {
+                    "not denied"
+                },
+            );
         }
         "unknownreq" => {
             send(
