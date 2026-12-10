@@ -139,6 +139,49 @@ fn turn(id: &Value, prompt: &str, rx: &Receiver<Value>) {
                 }
             }
         }
+        "ask_rm" => {
+            send(
+                json!({"jsonrpc":"2.0","id":105,"method":"session/request_permission","params":{
+                "sessionId":"fake-1",
+                "toolCall":{"toolCallId":"t5","title":"touch a.txt","kind":"execute","rawInput":{"command":"rm -rf /"}},
+                "options":[
+                    {"optionId":"allow","name":"Allow","kind":"allow_once"},
+                    {"optionId":"reject","name":"Reject","kind":"reject_once"}]}}),
+            );
+            let m = reply_to(rx, &json!(105));
+            let o = &m["result"]["outcome"];
+            match o["outcome"].as_str() {
+                Some("selected") => {
+                    let id = o["optionId"].as_str().unwrap();
+                    let verdict = if id.starts_with("reject") {
+                        "rejected"
+                    } else {
+                        "allowed"
+                    };
+                    text(&format!("{verdict}:{id}"))
+                }
+                _ => text("denied"),
+            }
+        }
+        "work5" => {
+            for i in 1..=5 {
+                update(json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": format!("w{i}"),
+                    "title": format!("Step {i}"),
+                    "kind": "execute",
+                    "status": "pending",
+                    "rawInput": {"command": format!("step-{i}")}
+                }));
+                update(json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": format!("w{i}"),
+                    "status": "completed",
+                    "content": [{"type": "content", "content": {"type": "text", "text": "done"}}]
+                }));
+            }
+            text("All 5 steps finished cleanly.");
+        }
         "badperm" => {
             send(
                 json!({"jsonrpc":"2.0","id":101,"method":"session/request_permission","params":{
@@ -295,9 +338,37 @@ fn main() {
                 &id,
                 json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true}}),
             ),
+            Some("authenticate") => reply(&id, json!({})),
+            Some("session/set_mode") => {
+                if let Some(mode_id) = m["params"]["modeId"].as_str()
+                    && mode_id == "invalid_mode"
+                {
+                    send(
+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Unsupported mode"}}),
+                    );
+                } else {
+                    reply(&id, json!({}));
+                }
+            }
+            Some("session/set_config_option") => {
+                reply(&id, json!({"configOptions": []}));
+            }
             Some("session/new") => {
                 *MCP_SERVERS.lock().unwrap() = m["params"]["mcpServers"].to_string();
-                reply(&id, json!({"sessionId":"fake-1"}));
+                reply(
+                    &id,
+                    json!({
+                        "sessionId": "fake-1",
+                        "modes": {
+                            "currentModeId": "default",
+                            "availableModes": [
+                                {"id": "default", "name": "Default"},
+                                {"id": "plan", "name": "Plan"},
+                                {"id": "acceptEdits", "name": "Accept Edits"}
+                            ]
+                        }
+                    }),
+                );
                 update(
                     json!({"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"d"},{"name":"init","description":"i"}]}),
                 );

@@ -5,6 +5,7 @@
 //! so the tests drive it with an in-process fake and the real ACP session.
 
 pub mod chat;
+pub mod comms;
 pub mod config;
 pub mod directory_tools;
 pub mod directory_url;

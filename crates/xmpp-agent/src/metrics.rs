@@ -72,6 +72,74 @@ fn stop_bucket(reason: &str) -> usize {
         .unwrap_or(STOP_REASONS.len() - 1)
 }
 
+/// Comms MCP tool name (closed set for `xmppagent_comms_calls_total`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommsTool {
+    AskAdvisor,
+    Escalate,
+    Discuss,
+}
+
+impl CommsTool {
+    pub const ALL: [CommsTool; 3] = [
+        CommsTool::AskAdvisor,
+        CommsTool::Escalate,
+        CommsTool::Discuss,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CommsTool::AskAdvisor => "ask_advisor",
+            CommsTool::Escalate => "escalate",
+            CommsTool::Discuss => "discuss",
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            CommsTool::AskAdvisor => 0,
+            CommsTool::Escalate => 1,
+            CommsTool::Discuss => 2,
+        }
+    }
+}
+
+/// Comms MCP call outcome (closed set for `xmppagent_comms_calls_total`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommsOutcome {
+    Ok,
+    Refused,
+    Timeout,
+    RateLimited,
+}
+
+impl CommsOutcome {
+    pub const ALL: [CommsOutcome; 4] = [
+        CommsOutcome::Ok,
+        CommsOutcome::Refused,
+        CommsOutcome::Timeout,
+        CommsOutcome::RateLimited,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CommsOutcome::Ok => "ok",
+            CommsOutcome::Refused => "refused",
+            CommsOutcome::Timeout => "timeout",
+            CommsOutcome::RateLimited => "rate_limited",
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            CommsOutcome::Ok => 0,
+            CommsOutcome::Refused => 1,
+            CommsOutcome::Timeout => 2,
+            CommsOutcome::RateLimited => 3,
+        }
+    }
+}
+
 /// The counters of one room, or of the one conversation of a direct-message agent (`room` is `None`).
 #[derive(Debug, Default)]
 struct Slot {
@@ -83,6 +151,7 @@ struct Slot {
     denied: AtomicU64,
     timed_out: AtomicU64,
     dropped: [AtomicU64; Dropped::ALL.len()],
+    comms: [[AtomicU64; CommsOutcome::ALL.len()]; CommsTool::ALL.len()],
     acp_exits: AtomicU64,
     busy: AtomicU64,
 }
@@ -247,17 +316,50 @@ impl Metrics {
             "Sessions with a turn open now.",
             &mut simple("xmppagent_busy_sessions", |s| &s.busy),
         );
+        family(
+            "xmppagent_comms_calls_total",
+            "counter",
+            "Comms MCP tool calls in wrapper mode, by tool and outcome.",
+            &mut |out| {
+                for slot in slots {
+                    for tool in CommsTool::ALL {
+                        for outcome in CommsOutcome::ALL {
+                            line_pairs(
+                                out,
+                                "xmppagent_comms_calls_total",
+                                slot,
+                                &[("tool", tool.label()), ("outcome", outcome.label())],
+                                &slot.comms[tool.index()][outcome.index()],
+                            );
+                        }
+                    }
+                }
+            },
+        );
         out
     }
 }
 
 /// One series: `name{room="..",extra="..."} value`.
 fn line(out: &mut String, name: &str, slot: &Slot, extra: Option<(&str, &str)>, value: &AtomicU64) {
+    match extra {
+        Some(pair) => line_pairs(out, name, slot, &[pair], value),
+        None => line_pairs(out, name, slot, &[], value),
+    }
+}
+
+fn line_pairs(
+    out: &mut String,
+    name: &str,
+    slot: &Slot,
+    extras: &[(&str, &str)],
+    value: &AtomicU64,
+) {
     let mut labels: Vec<String> = Vec::new();
     if let Some(room) = &slot.room {
         labels.push(format!("room=\"{}\"", escape(room)));
     }
-    if let Some((key, text)) = extra {
+    for (key, text) in extras {
         labels.push(format!("{key}=\"{}\"", escape(text)));
     }
     let labels = if labels.is_empty() {
@@ -354,6 +456,13 @@ impl Scope {
     pub fn set_busy(&self, busy: bool) {
         if let Some(slot) = self.slot() {
             slot.busy.store(u64::from(busy), Ordering::Relaxed);
+        }
+    }
+
+    /// Count a comms MCP tool call by tool name and outcome.
+    pub fn comms_call(&self, tool: CommsTool, outcome: CommsOutcome) {
+        if let Some(slot) = self.slot() {
+            slot.comms[tool.index()][outcome.index()].fetch_add(1, Ordering::Relaxed);
         }
     }
 

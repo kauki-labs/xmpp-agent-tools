@@ -2,14 +2,23 @@
 
 use std::path::Path;
 
-use crate::config::{Capability, Settings};
+use crate::config::{Capability, ChatSurface, Settings};
 
 pub use xmpp_agent_acp::McpServer;
 
 /// The servers the granted capabilities add. `exe` is this binary, which serves the directory tools.
 pub fn mcp_servers(settings: &Settings, exe: &Path) -> Vec<McpServer> {
+    mcp_servers_with_comms(settings, exe, None)
+}
+
+/// The servers the granted capabilities add, plus the `comms` MCP server when running in `wrapper` mode.
+pub fn mcp_servers_with_comms(
+    settings: &Settings,
+    exe: &Path,
+    comms_socket: Option<&Path>,
+) -> Vec<McpServer> {
     let path = |p: &Path| p.to_string_lossy().into_owned();
-    settings
+    let mut servers: Vec<McpServer> = settings
         .capabilities
         .iter()
         .filter_map(|capability| match capability {
@@ -41,7 +50,18 @@ pub fn mcp_servers(settings: &Settings, exe: &Path) -> Vec<McpServer> {
                     })
             }
         })
-        .collect()
+        .collect();
+    if settings.chat_surface == ChatSurface::Wrapper
+        && let Some(socket) = comms_socket
+    {
+        servers.push(McpServer::Stdio {
+            name: "comms".to_owned(),
+            command: path(exe),
+            args: vec!["comms-mcp".to_owned(), "--socket".to_owned(), path(socket)],
+            env: Vec::new(),
+        });
+    }
+    servers
 }
 
 /// `mcp --directory <document> [--snapshot <live snapshot>]`: the live snapshot `xmpp-agent` writes is the file the tools read.
@@ -64,16 +84,18 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::config::{Capability, ChatMode, PermissionMode, Secret};
+    use crate::config::{
+        Capability, ChatMode, ChatSurface, HarnessProfile, PermissionMode, Secret, WrapperSettings,
+    };
 
     fn settings(capabilities: Vec<Capability>) -> Settings {
         Settings {
             jid: "agent@chat.example.org".to_owned(),
             password: Secret::new("pw-launch-secret-31".to_owned()),
             server: None,
-            agent_command: "claude-agent-acp".to_owned(),
-            agent_args: Vec::new(),
-            entrypoint: "sandy".to_owned(),
+            harness: HarnessProfile::default(),
+            chat_surface: ChatSurface::Full,
+            wrapper: WrapperSettings::default(),
             cwd: PathBuf::from("."),
             allowed: vec!["alice@chat.example.org".to_owned()],
             approvers: vec!["alice@chat.example.org".to_owned()],
@@ -211,5 +233,27 @@ mod tests {
             assert!(!shown.contains(s.password.expose()), "{shown}");
             assert!(!shown.contains("token"), "{shown}");
         }
+    }
+
+    #[test]
+    fn wrapper_surface_should_inject_comms_mcp_server_with_socket_path() {
+        let mut s = settings(vec![]);
+        s.chat_surface = ChatSurface::Wrapper;
+        let servers = mcp_servers_with_comms(&s, Path::new(EXE), Some(Path::new("/tmp/c.sock")));
+        assert_eq!(
+            servers,
+            [McpServer::Stdio {
+                name: "comms".to_owned(),
+                command: EXE.to_owned(),
+                args: ["comms-mcp", "--socket", "/tmp/c.sock"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                env: Vec::new(),
+            }]
+        );
+        s.chat_surface = ChatSurface::Full;
+        assert!(
+            mcp_servers_with_comms(&s, Path::new(EXE), Some(Path::new("/tmp/c.sock"))).is_empty()
+        );
     }
 }

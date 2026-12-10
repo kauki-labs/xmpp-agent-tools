@@ -43,6 +43,12 @@ enum Command {
         #[arg(long)]
         snapshot: Option<PathBuf>,
     },
+    /// Serve the wrapper-mode comms tools (`ask_advisor`, `escalate`, `discuss`) as an MCP server on stdio.
+    CommsMcp {
+        /// Local Unix domain socket bound by the owning `xmpp-agent` session.
+        #[arg(long)]
+        socket: PathBuf,
+    },
 }
 
 /// Exit code for a config that cannot be used.
@@ -77,6 +83,12 @@ fn read_env() -> Env {
         require_signed_prompts: var("XAT_REQUIRE_SIGNED_PROMPTS"),
         metrics_listen: var("XAT_METRICS_LISTEN"),
         xmpp_proxy: var("XAT_XMPP_PROXY"),
+        harness_connect: var("XAT_HARNESS_CONNECT"),
+        chat_surface: var("XAT_CHAT_SURFACE"),
+        wrapper_escalation_target: var("XAT_WRAPPER_ESCALATION_TARGET"),
+        wrapper_advisors: var("XAT_WRAPPER_ADVISORS"),
+        wrapper_ask_timeout_secs: var("XAT_WRAPPER_ASK_TIMEOUT_SECS"),
+        wrapper_max_posts_per_min: var("XAT_WRAPPER_MAX_POSTS_PER_MIN"),
     }
 }
 
@@ -425,6 +437,32 @@ fn serve_mcp(directory: &str, snapshot: Option<&Path>) -> ExitCode {
     }
 }
 
+/// Serve the wrapper-mode comms tools on stdio until the client closes it.
+fn serve_comms_mcp(socket: PathBuf) -> ExitCode {
+    let server = xmpp_agent::comms::CommsMcpServer::over_socket(socket);
+    let outcome = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())
+        .and_then(|runtime| {
+            runtime.block_on(async {
+                let running = server
+                    .serve(rmcp::transport::stdio())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                running.waiting().await.map_err(|e| e.to_string())?;
+                Ok::<(), String>(())
+            })
+        });
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args = Args::parse();
     if let Some(Command::Mcp {
@@ -433,6 +471,9 @@ fn main() -> ExitCode {
     }) = &args.command
     {
         return serve_mcp(directory, snapshot.as_deref());
+    }
+    if let Some(Command::CommsMcp { socket }) = &args.command {
+        return serve_comms_mcp(socket.clone());
     }
     let settings = match load_settings(&args) {
         Ok(settings) => settings,

@@ -11,7 +11,11 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep};
 use xmpp_agent::chat::{Chat, ChatError};
-use xmpp_agent::config::{ChatMode, PermissionMode, Secret, Settings, SigningSettings};
+use xmpp_agent::comms::CommsHandle;
+use xmpp_agent::config::{
+    ChatMode, ChatSurface, HarnessProfile, PermissionMode, Secret, Settings, SigningSettings,
+    WrapperSettings,
+};
 use xmpp_agent::log::{Log, LogEvent};
 use xmpp_agent::metrics::Metrics;
 use xmpp_agent::session::{Session, SessionError};
@@ -161,13 +165,17 @@ impl MemoryLog {
 
 /// Settings for the fake agent: Alice may talk and approve, nobody else.
 pub fn settings() -> Settings {
+    let harness = HarnessProfile {
+        command: env!("CARGO_BIN_EXE_loop-fake-agent").to_owned(),
+        ..HarnessProfile::default()
+    };
     Settings {
         jid: AGENT.to_owned(),
         password: Secret::new("pw-for-tests".to_owned()),
         server: None,
-        agent_command: env!("CARGO_BIN_EXE_loop-fake-agent").to_owned(),
-        agent_args: Vec::new(),
-        entrypoint: "sandy".to_owned(),
+        harness,
+        chat_surface: ChatSurface::Full,
+        wrapper: WrapperSettings::default(),
         cwd: std::env::temp_dir(),
         allowed: vec![ALICE.to_owned()],
         approvers: vec![ALICE.to_owned()],
@@ -196,6 +204,8 @@ pub struct Rig {
     pub chat: FakeChat,
     pub log: MemoryLog,
     pub metrics: Metrics,
+    pub comms: Option<CommsHandle>,
+    pub automated_tx: mpsc::Sender<String>,
     tx: mpsc::Sender<Event>,
     task: JoinHandle<Result<(), SessionError>>,
 }
@@ -205,8 +215,11 @@ impl Rig {
         let chat = FakeChat::default();
         let log = MemoryLog::default();
         let metrics = Metrics::new(&[]);
-        let mut session =
-            Session::new(settings, chat.clone(), log.clone()).with_metrics(metrics.scope(None));
+        let (automated_tx, automated_rx) = mpsc::channel(16);
+        let mut session = Session::new(settings, chat.clone(), log.clone())
+            .with_metrics(metrics.scope(None))
+            .with_automated_prompts(automated_rx);
+        let comms = session.comms_handle();
         session.start().await.expect("the agent starts");
         let (tx, mut rx) = mpsc::channel(64);
         let task = tokio::spawn(async move {
@@ -218,6 +231,8 @@ impl Rig {
             chat,
             log,
             metrics,
+            comms,
+            automated_tx,
             tx,
             task,
         }
@@ -228,8 +243,11 @@ impl Rig {
         let chat = FakeChat::default();
         let log = MemoryLog::default();
         let metrics = Metrics::new(&[room.to_owned()]);
+        let (automated_tx, automated_rx) = mpsc::channel(16);
         let mut session = Session::new_room(settings, chat.clone(), log.clone(), room)
-            .with_metrics(metrics.scope(Some(room)));
+            .with_metrics(metrics.scope(Some(room)))
+            .with_automated_prompts(automated_rx);
+        let comms = session.comms_handle();
         session.start().await.expect("the agent starts");
         let (tx, mut rx) = mpsc::channel(64);
         let task = tokio::spawn(async move {
@@ -241,6 +259,8 @@ impl Rig {
             chat,
             log,
             metrics,
+            comms,
+            automated_tx,
             tx,
             task,
         }
@@ -288,12 +308,15 @@ impl Rig {
                 (metrics, scope)
             }
         };
+        let (automated_tx, automated_rx) = mpsc::channel(16);
         let session = match room {
             Some(room) => Session::new_room(settings, chat.clone(), log.clone(), room),
             None => Session::new(settings, chat.clone(), log.clone()),
         }
-        .with_metrics(scope);
+        .with_metrics(scope)
+        .with_automated_prompts(automated_rx);
         let mut session = configure(session);
+        let comms = session.comms_handle();
         session.start().await.expect("the agent starts");
         let (tx, mut rx) = mpsc::channel(64);
         let task = tokio::spawn(async move {
@@ -305,6 +328,8 @@ impl Rig {
             chat,
             log,
             metrics,
+            comms,
+            automated_tx,
             tx,
             task,
         }

@@ -293,6 +293,11 @@ fn no_label_value_should_come_from_message_text_a_sender_or_an_agent() {
             "room" => assert!(allowed_rooms.contains(&value.as_str()), "{value}"),
             "stop_reason" => assert!(STOP_REASONS.contains(&value.as_str()), "{value}"),
             "reason" => assert!(Dropped::ALL.iter().any(|d| d.label() == value), "{value}"),
+            "tool" => assert!(CommsTool::ALL.iter().any(|t| t.label() == value), "{value}"),
+            "outcome" => assert!(
+                CommsOutcome::ALL.iter().any(|o| o.label() == value),
+                "{value}"
+            ),
             other => panic!("unexpected label {other}"),
         }
     }
@@ -315,6 +320,7 @@ fn the_text_format_should_have_help_and_type_once_per_family_and_one_line_per_se
         ("xmppagent_reconnects_total", "counter"),
         ("xmppagent_acp_exits_total", "counter"),
         ("xmppagent_busy_sessions", "gauge"),
+        ("xmppagent_comms_calls_total", "counter"),
     ] {
         let type_line = format!("# TYPE {family} {kind}");
         assert_eq!(

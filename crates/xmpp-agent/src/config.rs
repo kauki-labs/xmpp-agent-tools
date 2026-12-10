@@ -28,8 +28,127 @@ pub const DEFAULT_AGENT_START_TIMEOUT_SECS: u64 = 60;
 /// Port of the direct-TLS XMPP endpoint when a server host is given without a port.
 pub const DEFAULT_SERVER_PORT: u16 = 5223;
 
-/// Value of `CLAUDE_CODE_ENTRYPOINT` for the agent process when the file sets none.
-pub const DEFAULT_ENTRYPOINT: &str = "sandy";
+/// Default timeout in seconds for `ask_advisor` in wrapper mode.
+pub const DEFAULT_WRAPPER_ASK_TIMEOUT_SECS: u64 = 300;
+/// Maximum timeout in seconds for `ask_advisor` in wrapper mode.
+pub const MAX_WRAPPER_ASK_TIMEOUT_SECS: u64 = 3600;
+/// Default rate limit for `comms` posts per minute in wrapper mode.
+pub const DEFAULT_WRAPPER_MAX_POSTS_PER_MIN: u32 = 6;
+/// Maximum rate limit for `comms` posts per minute in wrapper mode.
+pub const MAX_WRAPPER_MAX_POSTS_PER_MIN: u32 = 600;
+
+/// Returns true for permission modes that cannot be gated by human approvals.
+pub fn is_forbidden_mode(mode: &str) -> bool {
+    matches!(
+        mode.trim().to_ascii_lowercase().as_str(),
+        "bypasspermissions" | "auto" | "dontask"
+    )
+}
+
+/// How `xmpp-agent` connects to the ACP harness.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum HarnessTransport {
+    /// Spawn the harness command locally over stdio.
+    #[default]
+    Stdio,
+    /// Connect to an external ACP stream over a Unix domain socket (e.g. host-side `sandy` bridge).
+    Unix(PathBuf),
+    /// Connect to an external ACP stream over TCP (`HOST:PORT`).
+    Tcp(String),
+}
+
+/// Declarative ACP harness profile (`[harness]`). Zero harness-name conditionals in code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HarnessProfile {
+    /// Optional human-readable profile name shown in `/status`.
+    pub name: Option<String>,
+    /// Underlying stream transport.
+    pub transport: HarnessTransport,
+    /// Executable command when `transport == Stdio`.
+    pub command: String,
+    /// Arguments when `transport == Stdio`.
+    pub args: Vec<String>,
+    /// Extra environment variables passed verbatim to a spawned harness process.
+    pub env: BTreeMap<String, String>,
+    /// Optional ACP `authenticate` method id to run after `initialize`.
+    pub auth_method: Option<String>,
+    /// Optional ACP mode id to apply after session creation.
+    pub default_mode: Option<String>,
+    /// Slash commands blocked from chat (e.g. terminal-only commands).
+    pub blocked_commands: Vec<String>,
+}
+
+impl Default for HarnessProfile {
+    fn default() -> Self {
+        Self {
+            name: None,
+            transport: HarnessTransport::Stdio,
+            command: DEFAULT_AGENT_COMMAND.to_owned(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            auth_method: None,
+            default_mode: None,
+            blocked_commands: Vec::new(),
+        }
+    }
+}
+
+impl HarnessProfile {
+    /// Human-readable label shown in `/status`.
+    pub fn display_label(&self) -> String {
+        if let Some(name) = &self.name {
+            return name.clone();
+        }
+        match &self.transport {
+            HarnessTransport::Stdio => self.command.clone(),
+            HarnessTransport::Unix(_) => "unix".to_owned(),
+            HarnessTransport::Tcp(_) => "tcp".to_owned(),
+        }
+    }
+}
+
+/// XMPP chat-surface policy (ADR-001).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChatSurface {
+    /// Interactive pairing: relays redacted tool lines and full turn output.
+    #[default]
+    Full,
+    /// Quiet human-mimicking org worker: silences routine ACP noise and exposes `comms` MCP tools.
+    Wrapper,
+}
+
+impl ChatSurface {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Wrapper => "wrapper",
+        }
+    }
+}
+
+/// Settings for `chat_surface = "wrapper"` (`[wrapper]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrapperSettings {
+    /// Bare JID (user or room) that receives typed escalations and crash notices.
+    pub escalation_target: Option<String>,
+    /// Bare JIDs of advisors that `ask_advisor` and `discuss` may contact.
+    pub advisors: Vec<String>,
+    /// Timeout awaiting an advisor reply in `ask_advisor`.
+    pub ask_timeout: Duration,
+    /// Maximum `comms` XMPP posts per minute.
+    pub max_posts_per_min: u32,
+}
+
+impl Default for WrapperSettings {
+    fn default() -> Self {
+        Self {
+            escalation_target: None,
+            advisors: Vec::new(),
+            ask_timeout: Duration::from_secs(DEFAULT_WRAPPER_ASK_TIMEOUT_SECS),
+            max_posts_per_min: DEFAULT_WRAPPER_MAX_POSTS_PER_MIN,
+        }
+    }
+}
 
 /// The permission mode the agent session starts in, the values of `/mode` that a launch config may name. `bypassPermissions` and
 /// `auto` are refused: the approvals cannot gate them.
@@ -166,6 +285,18 @@ pub struct Env {
     pub require_signed_approvals: Option<String>,
     /// `XAT_REQUIRE_SIGNED_PROMPTS`: `true` or `false`.
     pub require_signed_prompts: Option<String>,
+    /// `XAT_HARNESS_CONNECT`: `unix:///path` or `tcp://host:port`.
+    pub harness_connect: Option<String>,
+    /// `XAT_CHAT_SURFACE`: `full` or `wrapper`.
+    pub chat_surface: Option<String>,
+    /// `XAT_WRAPPER_ESCALATION_TARGET`: bare JID for escalations in wrapper mode.
+    pub wrapper_escalation_target: Option<String>,
+    /// `XAT_WRAPPER_ADVISORS`: bare JIDs separated by commas or whitespace.
+    pub wrapper_advisors: Option<String>,
+    /// `XAT_WRAPPER_ASK_TIMEOUT_SECS`: seconds `ask_advisor` waits for a reply.
+    pub wrapper_ask_timeout_secs: Option<String>,
+    /// `XAT_WRAPPER_MAX_POSTS_PER_MIN`: wrapper comms post rate limit.
+    pub wrapper_max_posts_per_min: Option<String>,
 }
 
 /// Why the settings are unusable. No variant holds a secret.
@@ -208,12 +339,12 @@ pub struct Settings {
     pub password: Secret,
     /// Host and port of a direct-TLS server; `None` looks up the SRV record of the JID's domain.
     pub server: Option<(String, u16)>,
-    /// The ACP agent command.
-    pub agent_command: String,
-    /// Its arguments.
-    pub agent_args: Vec<String>,
-    /// Value of `CLAUDE_CODE_ENTRYPOINT` in the agent's environment.
-    pub entrypoint: String,
+    /// Declarative ACP harness profile and transport.
+    pub harness: HarnessProfile,
+    /// XMPP chat surface (`full` or `wrapper`).
+    pub chat_surface: ChatSurface,
+    /// Settings for `chat_surface = "wrapper"`.
+    pub wrapper: WrapperSettings,
     /// The agent's working directory.
     pub cwd: PathBuf,
     /// Bare, lowercase JIDs that may talk to the agent.
@@ -293,7 +424,9 @@ struct FileSettings {
     server_port: Option<u16>,
     agent_command: Option<String>,
     agent_args: Option<Vec<String>>,
-    entrypoint: Option<String>,
+    harness: Option<HarnessFile>,
+    chat_surface: Option<String>,
+    wrapper: Option<WrapperFile>,
     cwd: Option<String>,
     allowed: Option<Vec<String>>,
     approvers: Option<Vec<String>>,
@@ -314,6 +447,31 @@ struct FileSettings {
     metrics_listen: Option<String>,
     xmpp_proxy: Option<String>,
     signing: Option<SigningFile>,
+}
+
+/// The `[harness]` table. Unknown keys are an error.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HarnessFile {
+    name: Option<String>,
+    transport: Option<String>,
+    connect: Option<String>,
+    command: Option<String>,
+    args: Option<Vec<String>>,
+    env: Option<BTreeMap<String, String>>,
+    auth_method: Option<String>,
+    default_mode: Option<String>,
+    blocked_commands: Option<Vec<String>>,
+}
+
+/// The `[wrapper]` table. Unknown keys are an error.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WrapperFile {
+    escalation_target: Option<String>,
+    advisors: Option<Vec<String>>,
+    ask_timeout_secs: Option<u64>,
+    max_posts_per_min: Option<i64>,
 }
 
 /// The `[signing]` table. Unknown keys are an error here too.
@@ -702,13 +860,18 @@ impl Settings {
             (None, None) => None,
         };
 
-        let agent_command = raw
-            .agent_command
-            .clone()
-            .unwrap_or_else(|| DEFAULT_AGENT_COMMAND.to_owned());
-        if agent_command.trim().is_empty() {
-            return Err(invalid("agent_command", "must not be empty"));
-        }
+        let harness = parse_harness(env, &raw)?;
+
+        let chat_surface = match set(&env.chat_surface).or_else(|| raw.chat_surface.clone()) {
+            None => ChatSurface::Full,
+            Some(name) => match name.as_str() {
+                "full" => ChatSurface::Full,
+                "wrapper" => ChatSurface::Wrapper,
+                _ => return Err(invalid("chat_surface", "must be full or wrapper")),
+            },
+        };
+
+        let wrapper = parse_wrapper(env, raw.wrapper.as_ref())?;
 
         let mode = match set(&env.mode)
             .or_else(|| raw.mode.clone())
@@ -850,13 +1013,9 @@ impl Settings {
             jid,
             password: Secret::new(password),
             server,
-            agent_command,
-            agent_args: raw.agent_args.clone().unwrap_or_default(),
-            entrypoint: raw
-                .entrypoint
-                .clone()
-                .filter(|e| !e.trim().is_empty())
-                .unwrap_or_else(|| DEFAULT_ENTRYPOINT.to_owned()),
+            harness,
+            chat_surface,
+            wrapper,
             cwd: PathBuf::from(
                 set(&env.cwd)
                     .or_else(|| raw.cwd.clone())
@@ -888,23 +1047,230 @@ impl Settings {
         })
     }
 
-    /// How to start the agent.
-    /// `exe` is this binary, which serves the directory tools.
+    /// How to start the agent over stdio.
+    /// `exe` is this binary, which serves the directory and comms tools.
     pub fn spawn_config(&self, exe: &Path) -> SpawnConfig {
+        self.spawn_config_with_comms(exe, None)
+    }
+
+    /// How to start the agent over stdio, optionally attaching the `comms` MCP server on `comms_socket`.
+    pub fn spawn_config_with_comms(&self, exe: &Path, comms_socket: Option<&Path>) -> SpawnConfig {
         let mut args: Vec<String> = SECRET_ENV
             .iter()
             .flat_map(|name| ["-u".to_owned(), (*name).to_owned()])
             .collect();
-        args.push(self.agent_command.clone());
-        args.extend(self.agent_args.iter().cloned());
+        args.push(self.harness.command.clone());
+        args.extend(self.harness.args.iter().cloned());
         SpawnConfig {
             command: "env".to_owned(),
             args,
-            env: vec![("CLAUDE_CODE_ENTRYPOINT".to_owned(), self.entrypoint.clone())],
+            env: self
+                .harness
+                .env
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
             cwd: self.cwd.clone(),
-            mcp_servers: crate::launch::mcp_servers(self, exe),
+            mcp_servers: crate::launch::mcp_servers_with_comms(self, exe, comms_socket),
         }
     }
+}
+
+fn parse_harness(env: &Env, raw: &FileSettings) -> Result<HarnessProfile, ConfigError> {
+    let hf = raw.harness.as_ref();
+    let connect_raw = set_text(&env.harness_connect)
+        .map(str::to_owned)
+        .or_else(|| hf.and_then(|h| h.connect.clone()))
+        .filter(|s| !s.trim().is_empty());
+    let transport_raw = hf.and_then(|h| h.transport.as_deref());
+
+    let transport = match (transport_raw, connect_raw.as_deref()) {
+        (None | Some("unix"), Some(c)) if c.starts_with("unix://") => {
+            let path = c.strip_prefix("unix://").unwrap_or("");
+            if path.is_empty() || !Path::new(path).is_absolute() {
+                return Err(invalid(
+                    "harness.connect",
+                    "unix:// connect URI must name an absolute socket path",
+                ));
+            }
+            HarnessTransport::Unix(PathBuf::from(path))
+        }
+        (None | Some("tcp"), Some(c)) if c.starts_with("tcp://") => {
+            let addr = c.strip_prefix("tcp://").unwrap_or("");
+            if addr.is_empty() || !addr.contains(':') || addr.contains(char::is_whitespace) {
+                return Err(invalid(
+                    "harness.connect",
+                    "tcp:// connect URI must be tcp://HOST:PORT",
+                ));
+            }
+            HarnessTransport::Tcp(addr.to_owned())
+        }
+        (Some("unix"), Some(path)) => {
+            if !Path::new(path).is_absolute() {
+                return Err(invalid(
+                    "harness.connect",
+                    "unix transport requires an absolute socket path",
+                ));
+            }
+            HarnessTransport::Unix(PathBuf::from(path))
+        }
+        (Some("unix"), None) => {
+            return Err(invalid(
+                "harness.connect",
+                "unix transport requires harness.connect",
+            ));
+        }
+        (Some("tcp"), Some(addr)) => {
+            if !addr.contains(':') || addr.contains(char::is_whitespace) {
+                return Err(invalid(
+                    "harness.connect",
+                    "tcp transport requires HOST:PORT in harness.connect",
+                ));
+            }
+            HarnessTransport::Tcp(addr.to_owned())
+        }
+        (Some("tcp"), None) => {
+            return Err(invalid(
+                "harness.connect",
+                "tcp transport requires harness.connect",
+            ));
+        }
+        (None | Some("stdio"), None) => HarnessTransport::Stdio,
+        (Some("stdio"), Some(_)) => {
+            return Err(invalid(
+                "harness.connect",
+                "stdio transport must not set harness.connect",
+            ));
+        }
+        (None, Some(_)) => {
+            return Err(invalid(
+                "harness.connect",
+                "connect must start with unix:// or tcp://",
+            ));
+        }
+        (Some(_), _) => {
+            return Err(invalid("harness.transport", "must be stdio, unix, or tcp"));
+        }
+    };
+
+    let command = hf
+        .and_then(|h| h.command.clone())
+        .or_else(|| raw.agent_command.clone())
+        .unwrap_or_else(|| DEFAULT_AGENT_COMMAND.to_owned());
+    if transport == HarnessTransport::Stdio && command.trim().is_empty() {
+        let field = if hf.and_then(|h| h.command.as_ref()).is_some() {
+            "harness.command"
+        } else {
+            "agent_command"
+        };
+        return Err(invalid(field, "must not be empty"));
+    }
+
+    let args = hf
+        .and_then(|h| h.args.clone())
+        .or_else(|| raw.agent_args.clone())
+        .unwrap_or_default();
+
+    let env_map = hf.and_then(|h| h.env.clone()).unwrap_or_default();
+    for key in env_map.keys() {
+        if SECRET_ENV.contains(&key.as_str()) {
+            return Err(invalid(
+                "harness.env",
+                "must not set XMPP secret environment variables",
+            ));
+        }
+    }
+
+    let default_mode = match hf.and_then(|h| h.default_mode.clone()) {
+        Some(m) if m.trim().is_empty() => None,
+        Some(m) if is_forbidden_mode(&m) => {
+            return Err(invalid(
+                "harness.default_mode",
+                "bypassPermissions, auto, and dontAsk cannot be gated by approvals",
+            ));
+        }
+        Some(m) if m != m.trim() => {
+            return Err(invalid(
+                "harness.default_mode",
+                "must not contain leading or trailing whitespace",
+            ));
+        }
+        Some(m) => Some(m),
+        None => None,
+    };
+
+    let auth_method = hf
+        .and_then(|h| h.auth_method.clone())
+        .filter(|s| !s.trim().is_empty());
+
+    let name = hf
+        .and_then(|h| h.name.clone())
+        .filter(|s| !s.trim().is_empty());
+
+    let blocked_commands = hf
+        .and_then(|h| h.blocked_commands.clone())
+        .unwrap_or_default();
+
+    Ok(HarnessProfile {
+        name,
+        transport,
+        command,
+        args,
+        env: env_map,
+        auth_method,
+        default_mode,
+        blocked_commands,
+    })
+}
+
+fn parse_wrapper(env: &Env, file: Option<&WrapperFile>) -> Result<WrapperSettings, ConfigError> {
+    let escalation_target = match set_text(&env.wrapper_escalation_target)
+        .map(str::to_owned)
+        .or_else(|| file.and_then(|w| w.escalation_target.clone()))
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(jid) => Some(bare_jid("wrapper.escalation_target", &jid)?),
+        None => None,
+    };
+
+    let advisors_raw = match set_text(&env.wrapper_advisors) {
+        Some(list) => split_list(list),
+        None => file.and_then(|w| w.advisors.clone()).unwrap_or_default(),
+    };
+    let advisors = bare_list("wrapper.advisors", &advisors_raw)?;
+
+    let ask_timeout_secs = match set_text(&env.wrapper_ask_timeout_secs) {
+        Some(text) => text.trim().parse::<u64>().map_err(|_| {
+            invalid(
+                "wrapper.ask_timeout_secs",
+                "must be a whole number of seconds",
+            )
+        })?,
+        None => file
+            .and_then(|w| w.ask_timeout_secs)
+            .unwrap_or(DEFAULT_WRAPPER_ASK_TIMEOUT_SECS),
+    };
+    if !(1..=MAX_WRAPPER_ASK_TIMEOUT_SECS).contains(&ask_timeout_secs) {
+        return Err(invalid(
+            "wrapper.ask_timeout_secs",
+            &format!("must be between 1 and {MAX_WRAPPER_ASK_TIMEOUT_SECS}"),
+        ));
+    }
+
+    let max_posts_per_min = limit(
+        "wrapper.max_posts_per_min",
+        &env.wrapper_max_posts_per_min,
+        file.and_then(|w| w.max_posts_per_min),
+        DEFAULT_WRAPPER_MAX_POSTS_PER_MIN,
+        MAX_WRAPPER_MAX_POSTS_PER_MIN,
+    )?;
+
+    Ok(WrapperSettings {
+        escalation_target,
+        advisors,
+        ask_timeout: Duration::from_secs(ask_timeout_secs),
+        max_posts_per_min,
+    })
 }
 
 #[cfg(test)]
@@ -940,9 +1306,10 @@ mod loading {
         assert_eq!(s.jid, "agent@chat.example.org");
         assert_eq!(s.password.expose(), "s3cret-pw");
         assert_eq!(s.server, None);
-        assert_eq!(s.agent_command, "claude-agent-acp");
-        assert!(s.agent_args.is_empty());
-        assert_eq!(s.entrypoint, "sandy");
+        assert_eq!(s.harness.command, "claude-agent-acp");
+        assert!(s.harness.args.is_empty());
+        assert!(s.harness.env.is_empty());
+        assert_eq!(s.chat_surface, ChatSurface::Full);
         assert_eq!(s.cwd, PathBuf::from("."));
         assert_eq!(s.allowed, ["alice@chat.example.org"]);
         assert_eq!(s.approvers, ["alice@chat.example.org"]);
@@ -959,7 +1326,6 @@ server_host = "xmpp.example.org"
 server_port = 5223
 agent_command = "my-agent"
 agent_args = ["--acp", "--quiet"]
-entrypoint = "lab"
 cwd = "/home/user/work"
 allowed = ["Alice@Chat.Example.org", "bob@chat.example.org"]
 approvers = ["bob@chat.example.org"]
@@ -969,13 +1335,12 @@ log_path = "/var/log/xat.jsonl"
         let s = load(file, &Env::default()).expect("loads");
         assert_eq!(s.server, Some(("xmpp.example.org".to_owned(), 5223)));
         assert_eq!(
-            (s.agent_command.as_str(), s.agent_args.as_slice()),
+            (s.harness.command.as_str(), s.harness.args.as_slice()),
             (
                 "my-agent",
                 ["--acp".to_owned(), "--quiet".to_owned()].as_slice()
             )
         );
-        assert_eq!(s.entrypoint, "lab");
         assert_eq!(s.cwd, PathBuf::from("/home/user/work"));
         assert_eq!(
             s.allowed,
@@ -1304,7 +1669,7 @@ log_path = "/var/log/xat.jsonl"
     #[test]
     fn spawn_config_should_run_the_agent_through_env_with_the_secrets_removed() {
         let file = format!(
-            "{MINIMAL}agent_command = \"my-agent\"\nagent_args = [\"--acp\"]\ncwd = \"/home/user/work\"\nentrypoint = \"lab\"\n"
+            "{MINIMAL}cwd = \"/home/user/work\"\n[harness]\ncommand = \"my-agent\"\nargs = [\"--acp\"]\n[harness.env]\nFOO = \"bar\"\n"
         );
         let spawn = load(&file, &Env::default())
             .expect("loads")
@@ -1321,10 +1686,7 @@ log_path = "/var/log/xat.jsonl"
                 "--acp"
             ]
         );
-        assert_eq!(
-            spawn.env,
-            [("CLAUDE_CODE_ENTRYPOINT".to_owned(), "lab".to_owned())]
-        );
+        assert_eq!(spawn.env, [("FOO".to_owned(), "bar".to_owned())]);
         assert_eq!(spawn.cwd, PathBuf::from("/home/user/work"));
     }
 
@@ -1351,8 +1713,14 @@ log_path = "/var/log/xat.jsonl"
     #[test]
     fn spawn_config_should_not_hand_the_password_to_the_agent_process() {
         let mut s = load(MINIMAL, &Env::default()).expect("loads");
-        s.agent_command = "sh".to_owned();
-        s.agent_args = vec!["-c".to_owned(), "printf '%s|%s|%s' \"$XAT_PASSWORD\" \"$XAT_PASSWORD_FILE\" \"$CLAUDE_CODE_ENTRYPOINT\"".to_owned()];
+        s.harness.command = "sh".to_owned();
+        s.harness.args = vec![
+            "-c".to_owned(),
+            "printf '%s|%s|%s' \"$XAT_PASSWORD\" \"$XAT_PASSWORD_FILE\" \"$CUSTOM_ENV\"".to_owned(),
+        ];
+        s.harness
+            .env
+            .insert("CUSTOM_ENV".to_owned(), "passed".to_owned());
         let spawn = s.spawn_config(Path::new(EXE));
         let out = std::process::Command::new(&spawn.command)
             .args(&spawn.args)
@@ -1361,7 +1729,7 @@ log_path = "/var/log/xat.jsonl"
             .env("XAT_PASSWORD_FILE", "/run/secrets/xat")
             .output()
             .expect("runs");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "||sandy");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "||passed");
     }
 
     #[test]
@@ -1410,15 +1778,74 @@ log_path = "/var/log/xat.jsonl"
     }
 
     #[test]
-    fn spawn_config_should_set_the_entrypoint_to_sandy_when_the_file_sets_none() {
+    fn spawn_config_should_not_inject_claude_env_by_default() {
         let spawn = load(MINIMAL, &Env::default())
             .expect("loads")
             .spawn_config(Path::new(EXE));
-        assert!(
-            spawn
-                .env
-                .contains(&("CLAUDE_CODE_ENTRYPOINT".to_owned(), "sandy".to_owned()))
+        assert!(spawn.env.is_empty(), "{:?}", spawn.env);
+    }
+
+    #[test]
+    fn load_should_parse_harness_unix_and_wrapper_tables() {
+        let file = format!(
+            "{MINIMAL}chat_surface = \"wrapper\"\n\
+             [harness]\n\
+             name = \"worker-acp\"\n\
+             connect = \"unix:///run/sandy/acp.sock\"\n\
+             auth_method = \"token\"\n\
+             default_mode = \"plan\"\n\
+             blocked_commands = [\"doctor\", \"color\"]\n\
+             [wrapper]\n\
+             escalation_target = \"delegate@chat.example.org\"\n\
+             advisors = [\"architect@chat.example.org\", \"pm@chat.example.org\"]\n\
+             ask_timeout_secs = 45\n\
+             max_posts_per_min = 12\n"
         );
+        let s = load(&file, &Env::default()).expect("loads");
+        assert_eq!(s.chat_surface, ChatSurface::Wrapper);
+        assert_eq!(s.harness.name.as_deref(), Some("worker-acp"));
+        assert_eq!(
+            s.harness.transport,
+            HarnessTransport::Unix(PathBuf::from("/run/sandy/acp.sock"))
+        );
+        assert_eq!(s.harness.auth_method.as_deref(), Some("token"));
+        assert_eq!(s.harness.default_mode.as_deref(), Some("plan"));
+        assert_eq!(s.harness.blocked_commands, ["doctor", "color"]);
+        assert_eq!(
+            s.wrapper.escalation_target.as_deref(),
+            Some("delegate@chat.example.org")
+        );
+        assert_eq!(
+            s.wrapper.advisors,
+            ["architect@chat.example.org", "pm@chat.example.org"]
+        );
+        assert_eq!(s.wrapper.ask_timeout, Duration::from_secs(45));
+        assert_eq!(s.wrapper.max_posts_per_min, 12);
+    }
+
+    #[test]
+    fn load_should_refuse_forbidden_harness_default_modes_and_secret_env() {
+        for mode in ["bypassPermissions", "auto", "AUTO", "dontAsk"] {
+            let file = format!("{MINIMAL}[harness]\ndefault_mode = \"{mode}\"\n");
+            assert!(
+                matches!(
+                    load(&file, &Env::default()),
+                    Err(ConfigError::Invalid {
+                        field: "harness.default_mode",
+                        ..
+                    })
+                ),
+                "{mode}"
+            );
+        }
+        let secret_env = format!("{MINIMAL}[harness.env]\nXAT_PASSWORD = \"oops\"\n");
+        assert!(matches!(
+            load(&secret_env, &Env::default()),
+            Err(ConfigError::Invalid {
+                field: "harness.env",
+                ..
+            })
+        ));
     }
 
     #[test]
