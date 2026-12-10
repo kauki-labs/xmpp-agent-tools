@@ -68,7 +68,7 @@ impl std::error::Error for SessionError {}
 /// A permission request that waits for a human.
 struct Waiting {
     /// The id the agent gave the request; the answer goes back under it.
-    acp_id: u64,
+    acp_id: String,
     tool: String,
     options: Vec<PermOption>,
 }
@@ -733,7 +733,7 @@ impl<C: Chat, L: Log> Session<C, L> {
         if let Err(error) = sent {
             self.turns.pop_back();
             match error {
-                AcpError::Exited => self.agent_gone("the agent has exited".to_owned()).await,
+                AcpError::Exited(_) => self.agent_gone("the agent has exited".to_owned()).await,
                 other => self.log.record(&LogEvent::Error {
                     what: format!("prompt failed: {other}"),
                 }),
@@ -774,7 +774,7 @@ impl<C: Chat, L: Log> Session<C, L> {
         for decision in closed {
             if let Some(waiting) = self.waiting.remove(&decision.request.request_id) {
                 self.log_decision(&decision, &waiting.tool);
-                self.answer_agent(waiting.acp_id, None).await;
+                self.answer_agent(&waiting.acp_id, None).await;
             }
         }
         self.waiting.clear();
@@ -819,9 +819,10 @@ impl<C: Chat, L: Log> Session<C, L> {
             Some(AgentEvent::Commands(names)) => self.harness_commands = names,
             Some(AgentEvent::Permission {
                 request_id,
-                tool,
+                title,
                 options,
-            }) => self.on_permission(request_id, tool, options).await,
+                ..
+            }) => self.on_permission(request_id, title, options).await,
             Some(AgentEvent::Done { stop_reason }) => {
                 let owner = self.turns.pop_front();
                 self.metrics.turn_ended(&stop_reason);
@@ -842,24 +843,22 @@ impl<C: Chat, L: Log> Session<C, L> {
         }
     }
 
-    async fn on_permission(&mut self, acp_id: u64, tool: String, options: Vec<PermOption>) {
+    async fn on_permission(&mut self, acp_id: String, tool: String, options: Vec<PermOption>) {
         if self.stopped {
             // The human stopped the turn: nobody is asked about a call the stop already cancelled.
-            self.answer_agent(acp_id, None).await;
+            self.answer_agent(&acp_id, None).await;
             return;
         }
         let tool = display_tool(&tool);
         // The event carries no raw input, so the broker sees an empty one.
-        let submitted = self
-            .broker()
-            .submit(CONTEXT, &tool, &Value::Null, &acp_id.to_string());
+        let submitted = self.broker().submit(CONTEXT, &tool, &Value::Null, &acp_id);
         let submitted = match submitted {
             Ok(submitted) => submitted,
             Err(error) => {
                 self.log.record(&LogEvent::Error {
                     what: format!("approval refused: {error}"),
                 });
-                self.answer_agent(acp_id, pick_option(&options, false))
+                self.answer_agent(&acp_id, pick_option(&options, false))
                     .await;
                 return;
             }
@@ -877,7 +876,7 @@ impl<C: Chat, L: Log> Session<C, L> {
             return;
         }
         let (Some(request), Some(text)) = (submitted.request, submitted.text) else {
-            self.answer_agent(acp_id, pick_option(&options, false))
+            self.answer_agent(&acp_id, pick_option(&options, false))
                 .await;
             return;
         };
@@ -914,7 +913,7 @@ impl<C: Chat, L: Log> Session<C, L> {
         }
     }
 
-    async fn answer_agent(&self, acp_id: u64, option: Option<String>) {
+    async fn answer_agent(&self, acp_id: &str, option: Option<String>) {
         if let Some(agent) = &self.agent
             && let Err(error) = agent.respond_permission(acp_id, option.as_deref()).await
         {
@@ -936,7 +935,7 @@ impl<C: Chat, L: Log> Session<C, L> {
         if decision.reason == ApprovalReason::ApprovedSession {
             self.broker().forget(CONTEXT);
         }
-        self.answer_agent(waiting.acp_id, pick_option(&waiting.options, allow))
+        self.answer_agent(&waiting.acp_id, pick_option(&waiting.options, allow))
             .await;
         if allow {
             return;

@@ -1337,8 +1337,11 @@ log_path = "/var/log/xat.jsonl"
             .expect("loads")
             .spawn_config(Path::new(EXE));
         assert_eq!(spawn.mcp_servers.len(), 1);
-        assert_eq!(spawn.mcp_servers[0].name, "directory");
-        assert_eq!(spawn.mcp_servers[0].command, "/opt/xat/bin/xmpp-agent");
+        assert_eq!(spawn.mcp_servers[0].name(), "directory");
+        let xmpp_agent_acp::McpServer::Stdio { command, .. } = &spawn.mcp_servers[0] else {
+            panic!("expected stdio");
+        };
+        assert_eq!(command, "/opt/xat/bin/xmpp-agent");
         let none = load(MINIMAL, &Env::default())
             .expect("loads")
             .spawn_config(Path::new(EXE));

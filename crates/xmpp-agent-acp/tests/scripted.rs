@@ -98,15 +98,16 @@ async fn prompts_sent_back_to_back_both_complete_in_order() {
     s.shutdown().await;
 }
 
-async fn permission(rx: &mut Receiver<AgentEvent>) -> u64 {
+async fn permission(rx: &mut Receiver<AgentEvent>) -> String {
     loop {
         if let AgentEvent::Permission {
             request_id,
-            tool,
+            title,
             options,
+            ..
         } = ev(rx).await
         {
-            assert_eq!(tool, "touch a.txt");
+            assert_eq!(title, "touch a.txt");
             assert_eq!(options.len(), 2);
             assert_eq!(options[0].id, "allow");
             assert_eq!(options[0].kind, "allow_once");
@@ -226,7 +227,7 @@ async fn an_agent_that_exits_yields_exited_with_its_stderr() {
             other => panic!("unexpected {other:?}"),
         }
     }
-    assert!(matches!(s.prompt("hello").await, Err(Error::Exited)));
+    assert!(matches!(s.prompt("hello").await, Err(Error::Exited(_))));
 }
 
 #[tokio::test]
@@ -240,7 +241,7 @@ async fn spawning_a_missing_command_fails() {
 async fn an_agent_that_dies_during_the_handshake_is_an_error() {
     let mut c = cfg();
     c.command = "true".into();
-    assert!(matches!(AcpSession::spawn(c).await, Err(Error::Exited)));
+    assert!(matches!(AcpSession::spawn(c).await, Err(Error::Exited(_))));
 }
 
 #[tokio::test]
@@ -438,7 +439,7 @@ async fn shutdown_also_stops_the_processes_the_agent_started() {
 }
 
 fn servers() -> Vec<McpServer> {
-    vec![McpServer {
+    vec![McpServer::Stdio {
         name: "directory".into(),
         command: "/opt/xat/bin/xmpp-agent".into(),
         args: vec!["mcp".into(), "--directory".into(), "/etc/d.json".into()],

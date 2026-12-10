@@ -2,8 +2,13 @@
 //!
 //! [`protocol`] is pure (decode and build messages, no I/O); [`session`] owns the process.
 
+pub mod bounded;
 pub mod protocol;
 pub mod session;
+pub mod transport;
 
-pub use protocol::{AgentEvent, Error, McpServer, PermOption};
-pub use session::{AcpSession, SpawnConfig};
+pub use protocol::{
+    AgentEvent, AgentInfo, Error, McpServer, PermOption, PromptBlock, PromptInput, SessionOptions,
+};
+pub use session::AcpSession;
+pub use transport::{AcpTransport, SpawnConfig};
