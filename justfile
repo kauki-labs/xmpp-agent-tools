@@ -1,10 +1,10 @@
 # Unit tests: standard library only, no network.
 test:
-    PYTHONPATH=src python3 -m unittest discover -s tests -t . -v
+    PYTHONPATH=ci python3 -m unittest discover -s tests -t . -v
 
 # Branch coverage with a floor of 90% (needs `pip install coverage`).
 coverage:
-    PYTHONPATH=src python3 -m coverage run --branch --source=src -m unittest discover -s tests -t .
+    PYTHONPATH=ci python3 -m coverage run --branch --source=ci -m unittest discover -s tests -t .
     python3 -m coverage report -m --fail-under=90
 
 # Every one-line mutation must fail the tests.
