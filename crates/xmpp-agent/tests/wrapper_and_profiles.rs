@@ -441,12 +441,16 @@ async fn adversarial_ask_advisor_timeout_rate_limit_forbidden_modes_and_non_appr
 }
 
 #[tokio::test]
-async fn wrapper_mode_with_unix_transport_skips_comms_mcp_server_and_socket_while_preserving_surfacing() {
+async fn wrapper_mode_with_unix_transport_skips_comms_mcp_server_and_socket_while_preserving_surfacing()
+ {
     let (sock_path, bridge_task) = spawn_unix_fake_agent().await;
     let mut s = wrapper_settings();
     s.harness.name = Some("guest-acp".to_owned());
     s.harness.transport = HarnessTransport::Unix(sock_path.clone());
     s.harness.command.clear();
+
+    let session_check = Session::new(s.clone(), FakeChat::default(), MemoryLog::default());
+    assert!(session_check.comms_socket_path().is_none());
 
     let rig = Rig::start(s).await;
 
