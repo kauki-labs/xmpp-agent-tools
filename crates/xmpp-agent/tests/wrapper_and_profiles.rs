@@ -439,3 +439,45 @@ async fn adversarial_ask_advisor_timeout_rate_limit_forbidden_modes_and_non_appr
 
     rig.finish().await.expect("clean end");
 }
+
+#[tokio::test]
+async fn wrapper_mode_with_unix_transport_skips_comms_mcp_server_and_socket_while_preserving_surfacing() {
+    let (sock_path, bridge_task) = spawn_unix_fake_agent().await;
+    let mut s = wrapper_settings();
+    s.harness.name = Some("guest-acp".to_owned());
+    s.harness.transport = HarnessTransport::Unix(sock_path.clone());
+    s.harness.command.clear();
+
+    let rig = Rig::start(s).await;
+
+    // Query fake agent for mcp servers: comms should NOT be in mcpservers list
+    rig.say(ALICE, "mcpservers").await;
+    let mcp = rig.chat.wait_for(ALICE, "[").await;
+    assert!(
+        !mcp.contains("\"comms\""),
+        "mcpservers should not contain comms for unix transport: {mcp}"
+    );
+
+    // Verify routine tool noise suppression and concise reply still works over unix transport
+    rig.say(ALICE, "work5").await;
+    rig.chat
+        .wait_for(ALICE, "All 5 steps finished cleanly.")
+        .await;
+    let alice_msgs = rig.chat.bodies(ALICE);
+    assert!(
+        !alice_msgs.iter().any(|m| m.starts_with("tool: ")),
+        "routine tool line leaked in wrapper mode: {alice_msgs:?}"
+    );
+
+    // Verify approval prompts and resolution still surface intact
+    rig.say(ALICE, "ask").await;
+    rig.chat.wait_for(ALICE, "Approval #a1").await;
+    rig.say(ALICE, "1").await;
+    rig.chat.wait_for(ALICE, "allowed:allow").await;
+
+    rig.finish().await.expect("clean end");
+    bridge_task.abort();
+    if let Some(parent) = sock_path.parent() {
+        let _ = std::fs::remove_dir_all(parent);
+    }
+}
