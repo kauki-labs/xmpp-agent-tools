@@ -386,6 +386,13 @@ impl<C: Chat, L: Log> Session<C, L> {
         if self.settings.chat_surface != ChatSurface::Wrapper || self.comms_bridge.is_some() {
             return Ok(());
         }
+        if self.settings.harness.transport != HarnessTransport::Stdio {
+            eprintln!(
+                "info: skipping host-stdio comms-mcp bridge for remote ACP harness transport: {:?}",
+                self.settings.harness.transport
+            );
+            return Ok(());
+        }
         let Some(tx) = self.comms_tx.clone() else {
             return Ok(());
         };

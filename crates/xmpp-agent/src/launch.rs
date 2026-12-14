@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::config::{Capability, ChatSurface, Settings};
+use crate::config::{Capability, ChatSurface, HarnessTransport, Settings};
 
 pub use xmpp_agent_acp::McpServer;
 
@@ -52,6 +52,7 @@ pub fn mcp_servers_with_comms(
         })
         .collect();
     if settings.chat_surface == ChatSurface::Wrapper
+        && settings.harness.transport == HarnessTransport::Stdio
         && let Some(socket) = comms_socket
     {
         servers.push(McpServer::Stdio {
@@ -254,6 +255,28 @@ mod tests {
         s.chat_surface = ChatSurface::Full;
         assert!(
             mcp_servers_with_comms(&s, Path::new(EXE), Some(Path::new("/tmp/c.sock"))).is_empty()
+        );
+    }
+
+    #[test]
+    fn wrapper_surface_with_remote_transport_should_not_inject_comms_mcp_server() {
+        let mut s = settings(vec![]);
+        s.chat_surface = ChatSurface::Wrapper;
+        s.harness.transport =
+            crate::config::HarnessTransport::Unix(PathBuf::from("/tmp/guest.sock"));
+        let servers = mcp_servers_with_comms(&s, Path::new(EXE), Some(Path::new("/tmp/c.sock")));
+        assert!(
+            servers.is_empty(),
+            "expected no comms mcp server for unix transport, got: {servers:?}"
+        );
+
+        s.harness.transport =
+            crate::config::HarnessTransport::Tcp("127.0.0.1:9999".parse().unwrap());
+        let servers_tcp =
+            mcp_servers_with_comms(&s, Path::new(EXE), Some(Path::new("/tmp/c.sock")));
+        assert!(
+            servers_tcp.is_empty(),
+            "expected no comms mcp server for tcp transport, got: {servers_tcp:?}"
         );
     }
 }

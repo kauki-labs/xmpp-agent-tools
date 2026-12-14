@@ -44,7 +44,7 @@ refused. The password comes from `XAT_PASSWORD`, or from the file named by `pass
 
 Unknown keys are refused at every level, `[directory]` and `[rooms]` included. `--check-config` validates all of them and exits 2 when one is bad.
 
-**MCP servers.** `xmpp_agent::launch::mcp_servers_with_comms` turns the capabilities (and `wrapper` mode) into ACP `session/new` `mcpServers`: `directory` runs `xmpp-agent mcp --directory <document>`; `rooms` runs `xmpp-agent-rooms --config <config> --capabilities rooms mcp`; `wrapper` mode adds `comms` running `xmpp-agent comms-mcp --socket <path>` backed by a `0700`-scoped host Unix domain socket. No entry has an environment, and none carries a secret.
+**MCP servers.** `xmpp_agent::launch::mcp_servers_with_comms` turns the capabilities (and `wrapper` mode) into ACP `session/new` `mcpServers`: `directory` runs `xmpp-agent mcp --directory <document>`; `rooms` runs `xmpp-agent-rooms --config <config> --capabilities rooms mcp`; `wrapper` mode with a `stdio` harness adds `comms` running `xmpp-agent comms-mcp --socket <path>` backed by a `0700`-scoped host Unix domain socket (skipped for remote `unix` or `tcp` harness streams). No entry has an environment, and none carries a secret.
 
 ## Behaviour
 
