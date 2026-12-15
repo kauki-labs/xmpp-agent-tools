@@ -145,6 +145,8 @@ pub struct Session<C, L> {
     comms_tx: Option<mpsc::Sender<CommsEnvelope>>,
     comms_rx: Option<mpsc::Receiver<CommsEnvelope>>,
     comms_bridge: Option<CommsBridgeGuard>,
+    comms_http: Option<crate::comms_http::CommsHttpGuard>,
+    comms_http_token: Option<String>,
     comms_limiter: RateLimiter,
     pending_asks: VecDeque<PendingAsk>,
     /// Optional channel for injecting automated/background prompts while running.
@@ -252,6 +254,8 @@ impl<C: Chat, L: Log> Session<C, L> {
             comms_tx,
             comms_rx,
             comms_bridge: None,
+            comms_http: None,
+            comms_http_token: None,
             comms_limiter,
             pending_asks: VecDeque::new(),
             automated_rx: None,
@@ -296,6 +300,12 @@ impl<C: Chat, L: Log> Session<C, L> {
         self.comms_bridge
             .as_ref()
             .map(CommsBridgeGuard::socket_path)
+            .or_else(|| self.comms_http.as_ref().and_then(|g| g.socket_path()))
+    }
+
+    /// Generated per-session bearer token when Streamable HTTP comms server is active.
+    pub fn comms_http_token(&self) -> Option<&str> {
+        self.comms_http_token.as_deref()
     }
 
     /// A loop for one room: it answers in `room` and takes only the room's messages. The settings carry the nickname and the limits.
@@ -360,6 +370,8 @@ impl<C: Chat, L: Log> Session<C, L> {
         self.agent_events = None;
         self.agent_info = None;
         self.comms_bridge = None;
+        self.comms_http = None;
+        self.comms_http_token = None;
         self.log.record(&LogEvent::Stopped);
     }
 
@@ -382,36 +394,60 @@ impl<C: Chat, L: Log> Session<C, L> {
             .collect()
     }
 
-    fn ensure_comms_bridge(&mut self) -> Result<(), String> {
-        if self.settings.chat_surface != ChatSurface::Wrapper || self.comms_bridge.is_some() {
+    async fn ensure_comms_bridge(&mut self) -> Result<(), String> {
+        if self.settings.chat_surface != ChatSurface::Wrapper {
             return Ok(());
         }
-        if self.settings.harness.transport != HarnessTransport::Stdio {
+        if self.settings.harness.transport == HarnessTransport::Stdio {
+            if self.comms_bridge.is_some() {
+                return Ok(());
+            }
+            let Some(tx) = self.comms_tx.clone() else {
+                return Ok(());
+            };
+            let guard = spawn_uds_bridge(tx)
+                .map_err(|e| format!("cannot bind comms MCP socket: {}", e.kind()))?;
+            self.comms_bridge = Some(guard);
+            return Ok(());
+        }
+
+        // Remote harness transport (Unix or Tcp):
+        if let Some(socket_target) = &self.settings.wrapper.comms_http_socket {
+            if self.comms_http.is_some() {
+                return Ok(());
+            }
+            let token = crate::comms_http::generate_bearer_token()?;
+            let handle = self
+                .comms_handle()
+                .ok_or_else(|| "missing comms handle".to_owned())?;
+            let guard =
+                crate::comms_http::start_comms_http(socket_target, token.clone(), handle).await?;
+            self.comms_http = Some(guard);
+            self.comms_http_token = Some(token);
+        } else {
             eprintln!(
-                "info: skipping host-stdio comms-mcp bridge for remote ACP harness transport: {:?}",
+                "info: skipping comms-mcp bridge for remote ACP harness transport without comms_http_socket: {:?}",
                 self.settings.harness.transport
             );
-            return Ok(());
         }
-        let Some(tx) = self.comms_tx.clone() else {
-            return Ok(());
-        };
-        let guard = spawn_uds_bridge(tx)
-            .map_err(|e| format!("cannot bind comms MCP socket: {}", e.kind()))?;
-        self.comms_bridge = Some(guard);
         Ok(())
     }
 
     /// Connect to or spawn an agent session over the configured transport.
     async fn connect_agent(&mut self, load_session_id: Option<&str>) -> Result<(), String> {
-        self.ensure_comms_bridge()?;
+        self.ensure_comms_bridge().await?;
         let limit = self.settings.agent_start_timeout;
         let comms_sock = self
             .comms_bridge
             .as_ref()
             .map(CommsBridgeGuard::socket_path);
-        let mcp_servers =
-            crate::launch::mcp_servers_with_comms(&self.settings, &self.exe, comms_sock);
+        let http_token = self.comms_http_token.as_deref();
+        let mcp_servers = crate::launch::mcp_servers_with_comms(
+            &self.settings,
+            &self.exe,
+            comms_sock,
+            http_token,
+        );
         let mut options = SessionOptions::new()
             .cwd(self.settings.cwd.clone())
             .mcp_servers(mcp_servers);

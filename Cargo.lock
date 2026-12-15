@@ -4692,6 +4692,11 @@ name = "xmpp-agent"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "getrandom 0.4.3",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
  "rcgen",
  "rmcp",
  "rstest",

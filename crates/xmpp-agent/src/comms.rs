@@ -421,6 +421,65 @@ fn refusal(msg: &str) -> CallToolResponse {
     CallToolResult::error(vec![ContentBlock::text(msg)]).into()
 }
 
+/// Validate parameters and execute a comms tool call against a [`CommsHandle`].
+pub async fn execute_tool_call(
+    handle: &CommsHandle,
+    name: &str,
+    args: &Option<Map<String, Value>>,
+) -> Result<CallToolResponse, McpError> {
+    let req = match name {
+        "ask_advisor" => {
+            let to = match req_str(args, "to") {
+                Ok(v) => v,
+                Err(e) => return Ok(refusal(&e)),
+            };
+            let context = match req_str(args, "context") {
+                Ok(v) => v,
+                Err(e) => return Ok(refusal(&e)),
+            };
+            let question = match req_str(args, "question") {
+                Ok(v) => v,
+                Err(e) => return Ok(refusal(&e)),
+            };
+            CommsRequest::AskAdvisor {
+                to,
+                context,
+                question,
+            }
+        }
+        "escalate" => {
+            let reason = match req_str(args, "reason") {
+                Ok(v) => v,
+                Err(e) => return Ok(refusal(&e)),
+            };
+            if !is_valid_escalation_reason(&reason) {
+                return Ok(refusal(&format!(
+                    "invalid_reason: reason must be one of {}",
+                    ESCALATION_REASONS.join(", ")
+                )));
+            }
+            let detail = match req_str(args, "detail") {
+                Ok(v) => v,
+                Err(e) => return Ok(refusal(&e)),
+            };
+            CommsRequest::Escalate { reason, detail }
+        }
+        "discuss" => {
+            let to = match req_str(args, "to") {
+                Ok(v) => v,
+                Err(e) => return Ok(refusal(&e)),
+            };
+            let message = match req_str(args, "message") {
+                Ok(v) => v,
+                Err(e) => return Ok(refusal(&e)),
+            };
+            CommsRequest::Discuss { to, message }
+        }
+        _ => return Err(McpError::invalid_params("unknown tool", None)),
+    };
+    Ok(to_mcp_response(handle.call(req).await))
+}
+
 impl ServerHandler for CommsMcpServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
@@ -442,57 +501,62 @@ impl ServerHandler for CommsMcpServer {
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let args = &request.arguments;
-        let req = match request.name.as_ref() {
-            "ask_advisor" => {
-                let to = match req_str(args, "to") {
-                    Ok(v) => v,
-                    Err(e) => return Ok(refusal(&e)),
+        match &self.backend {
+            Backend::Handle(handle) => execute_tool_call(handle, request.name.as_ref(), args).await,
+            Backend::Socket(_) => {
+                let req = match request.name.as_ref() {
+                    "ask_advisor" => {
+                        let to = match req_str(args, "to") {
+                            Ok(v) => v,
+                            Err(e) => return Ok(refusal(&e)),
+                        };
+                        let context = match req_str(args, "context") {
+                            Ok(v) => v,
+                            Err(e) => return Ok(refusal(&e)),
+                        };
+                        let question = match req_str(args, "question") {
+                            Ok(v) => v,
+                            Err(e) => return Ok(refusal(&e)),
+                        };
+                        CommsRequest::AskAdvisor {
+                            to,
+                            context,
+                            question,
+                        }
+                    }
+                    "escalate" => {
+                        let reason = match req_str(args, "reason") {
+                            Ok(v) => v,
+                            Err(e) => return Ok(refusal(&e)),
+                        };
+                        if !is_valid_escalation_reason(&reason) {
+                            return Ok(refusal(&format!(
+                                "invalid_reason: reason must be one of {}",
+                                ESCALATION_REASONS.join(", ")
+                            )));
+                        }
+                        let detail = match req_str(args, "detail") {
+                            Ok(v) => v,
+                            Err(e) => return Ok(refusal(&e)),
+                        };
+                        CommsRequest::Escalate { reason, detail }
+                    }
+                    "discuss" => {
+                        let to = match req_str(args, "to") {
+                            Ok(v) => v,
+                            Err(e) => return Ok(refusal(&e)),
+                        };
+                        let message = match req_str(args, "message") {
+                            Ok(v) => v,
+                            Err(e) => return Ok(refusal(&e)),
+                        };
+                        CommsRequest::Discuss { to, message }
+                    }
+                    _ => return Err(McpError::invalid_params("unknown tool", None)),
                 };
-                let context = match req_str(args, "context") {
-                    Ok(v) => v,
-                    Err(e) => return Ok(refusal(&e)),
-                };
-                let question = match req_str(args, "question") {
-                    Ok(v) => v,
-                    Err(e) => return Ok(refusal(&e)),
-                };
-                CommsRequest::AskAdvisor {
-                    to,
-                    context,
-                    question,
-                }
+                Ok(to_mcp_response(self.dispatch(req).await))
             }
-            "escalate" => {
-                let reason = match req_str(args, "reason") {
-                    Ok(v) => v,
-                    Err(e) => return Ok(refusal(&e)),
-                };
-                if !is_valid_escalation_reason(&reason) {
-                    return Ok(refusal(&format!(
-                        "invalid_reason: reason must be one of {}",
-                        ESCALATION_REASONS.join(", ")
-                    )));
-                }
-                let detail = match req_str(args, "detail") {
-                    Ok(v) => v,
-                    Err(e) => return Ok(refusal(&e)),
-                };
-                CommsRequest::Escalate { reason, detail }
-            }
-            "discuss" => {
-                let to = match req_str(args, "to") {
-                    Ok(v) => v,
-                    Err(e) => return Ok(refusal(&e)),
-                };
-                let message = match req_str(args, "message") {
-                    Ok(v) => v,
-                    Err(e) => return Ok(refusal(&e)),
-                };
-                CommsRequest::Discuss { to, message }
-            }
-            _ => return Err(McpError::invalid_params("unknown tool", None)),
-        };
-        Ok(to_mcp_response(self.dispatch(req).await))
+        }
     }
 }
 
