@@ -8,14 +8,17 @@ pub use xmpp_agent_acp::McpServer;
 
 /// The servers the granted capabilities add. `exe` is this binary, which serves the directory tools.
 pub fn mcp_servers(settings: &Settings, exe: &Path) -> Vec<McpServer> {
-    mcp_servers_with_comms(settings, exe, None)
+    mcp_servers_with_comms(settings, exe, None, None)
 }
 
 /// The servers the granted capabilities add, plus the `comms` MCP server when running in `wrapper` mode.
+/// In `stdio` transport, uses host stdio comms server with `comms_socket`.
+/// In remote (`unix` or `tcp`) transport, uses Streamable HTTP comms server when `http_token` is provided.
 pub fn mcp_servers_with_comms(
     settings: &Settings,
     exe: &Path,
     comms_socket: Option<&Path>,
+    http_token: Option<&str>,
 ) -> Vec<McpServer> {
     let path = |p: &Path| p.to_string_lossy().into_owned();
     let mut servers: Vec<McpServer> = settings
@@ -51,16 +54,25 @@ pub fn mcp_servers_with_comms(
             }
         })
         .collect();
-    if settings.chat_surface == ChatSurface::Wrapper
-        && settings.harness.transport == HarnessTransport::Stdio
-        && let Some(socket) = comms_socket
-    {
-        servers.push(McpServer::Stdio {
-            name: "comms".to_owned(),
-            command: path(exe),
-            args: vec!["comms-mcp".to_owned(), "--socket".to_owned(), path(socket)],
-            env: Vec::new(),
-        });
+    if settings.chat_surface == ChatSurface::Wrapper {
+        if settings.harness.transport == HarnessTransport::Stdio {
+            if let Some(socket) = comms_socket {
+                servers.push(McpServer::Stdio {
+                    name: "comms".to_owned(),
+                    command: path(exe),
+                    args: vec!["comms-mcp".to_owned(), "--socket".to_owned(), path(socket)],
+                    env: Vec::new(),
+                });
+            }
+        } else if let (Some(token), Some(url)) =
+            (http_token, settings.wrapper.comms_guest_url.as_deref())
+        {
+            servers.push(McpServer::Http {
+                name: "comms".to_owned(),
+                url: url.to_owned(),
+                headers: vec![("Authorization".to_owned(), format!("Bearer {token}"))],
+            });
+        }
     }
     servers
 }
@@ -240,7 +252,8 @@ mod tests {
     fn wrapper_surface_should_inject_comms_mcp_server_with_socket_path() {
         let mut s = settings(vec![]);
         s.chat_surface = ChatSurface::Wrapper;
-        let servers = mcp_servers_with_comms(&s, Path::new(EXE), Some(Path::new("/tmp/c.sock")));
+        let servers =
+            mcp_servers_with_comms(&s, Path::new(EXE), Some(Path::new("/tmp/c.sock")), None);
         assert_eq!(
             servers,
             [McpServer::Stdio {
@@ -254,7 +267,8 @@ mod tests {
         );
         s.chat_surface = ChatSurface::Full;
         assert!(
-            mcp_servers_with_comms(&s, Path::new(EXE), Some(Path::new("/tmp/c.sock"))).is_empty()
+            mcp_servers_with_comms(&s, Path::new(EXE), Some(Path::new("/tmp/c.sock")), None)
+                .is_empty()
         );
     }
 
@@ -264,19 +278,48 @@ mod tests {
         s.chat_surface = ChatSurface::Wrapper;
         s.harness.transport =
             crate::config::HarnessTransport::Unix(PathBuf::from("/tmp/guest.sock"));
-        let servers = mcp_servers_with_comms(&s, Path::new(EXE), Some(Path::new("/tmp/c.sock")));
+        let servers =
+            mcp_servers_with_comms(&s, Path::new(EXE), Some(Path::new("/tmp/c.sock")), None);
         assert!(
             servers.is_empty(),
-            "expected no comms mcp server for unix transport, got: {servers:?}"
+            "expected no comms mcp server for unix transport without guest url, got: {servers:?}"
         );
 
         s.harness.transport =
             crate::config::HarnessTransport::Tcp("127.0.0.1:9999".parse().unwrap());
         let servers_tcp =
-            mcp_servers_with_comms(&s, Path::new(EXE), Some(Path::new("/tmp/c.sock")));
+            mcp_servers_with_comms(&s, Path::new(EXE), Some(Path::new("/tmp/c.sock")), None);
         assert!(
             servers_tcp.is_empty(),
-            "expected no comms mcp server for tcp transport, got: {servers_tcp:?}"
+            "expected no comms mcp server for tcp transport without guest url, got: {servers_tcp:?}"
+        );
+    }
+
+    #[test]
+    fn wrapper_surface_with_remote_transport_and_guest_url_injects_http_server() {
+        let mut s = settings(vec![]);
+        s.chat_surface = ChatSurface::Wrapper;
+        s.harness.transport =
+            crate::config::HarnessTransport::Unix(PathBuf::from("/tmp/guest.sock"));
+        s.wrapper.comms_guest_url = Some("http://192.0.2.1:8080/mcp".to_owned());
+        s.wrapper.comms_http_socket = Some(PathBuf::from("/tmp/parent/comms-http.sock"));
+
+        let servers = mcp_servers_with_comms(
+            &s,
+            Path::new(EXE),
+            Some(Path::new("/tmp/parent/comms-http.sock")),
+            Some("dummytoken1234"),
+        );
+        assert_eq!(
+            servers,
+            [McpServer::Http {
+                name: "comms".to_owned(),
+                url: "http://192.0.2.1:8080/mcp".to_owned(),
+                headers: vec![(
+                    "Authorization".to_owned(),
+                    "Bearer dummytoken1234".to_owned()
+                )],
+            }]
         );
     }
 }

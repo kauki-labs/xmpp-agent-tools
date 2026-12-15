@@ -137,6 +137,10 @@ pub struct WrapperSettings {
     pub ask_timeout: Duration,
     /// Maximum `comms` XMPP posts per minute.
     pub max_posts_per_min: u32,
+    /// Host listener socket path for Streamable HTTP comms server (UDS or loopback TCP).
+    pub comms_http_socket: Option<PathBuf>,
+    /// Streamable HTTP comms server URL exposed inside the guest container.
+    pub comms_guest_url: Option<String>,
 }
 
 impl Default for WrapperSettings {
@@ -146,6 +150,8 @@ impl Default for WrapperSettings {
             advisors: Vec::new(),
             ask_timeout: Duration::from_secs(DEFAULT_WRAPPER_ASK_TIMEOUT_SECS),
             max_posts_per_min: DEFAULT_WRAPPER_MAX_POSTS_PER_MIN,
+            comms_http_socket: None,
+            comms_guest_url: None,
         }
     }
 }
@@ -297,6 +303,10 @@ pub struct Env {
     pub wrapper_ask_timeout_secs: Option<String>,
     /// `XAT_WRAPPER_MAX_POSTS_PER_MIN`: wrapper comms post rate limit.
     pub wrapper_max_posts_per_min: Option<String>,
+    /// `XAT_WRAPPER_COMMS_HTTP_SOCKET`: host socket path for HTTP comms server.
+    pub wrapper_comms_http_socket: Option<String>,
+    /// `XAT_WRAPPER_COMMS_GUEST_URL`: container URL for HTTP comms server.
+    pub wrapper_comms_guest_url: Option<String>,
 }
 
 /// Why the settings are unusable. No variant holds a secret.
@@ -472,6 +482,8 @@ struct WrapperFile {
     advisors: Option<Vec<String>>,
     ask_timeout_secs: Option<u64>,
     max_posts_per_min: Option<i64>,
+    comms_http_socket: Option<String>,
+    comms_guest_url: Option<String>,
 }
 
 /// The `[signing]` table. Unknown keys are an error here too.
@@ -1071,7 +1083,7 @@ impl Settings {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
             cwd: self.cwd.clone(),
-            mcp_servers: crate::launch::mcp_servers_with_comms(self, exe, comms_socket),
+            mcp_servers: crate::launch::mcp_servers_with_comms(self, exe, comms_socket, None),
         }
     }
 }
@@ -1265,11 +1277,41 @@ fn parse_wrapper(env: &Env, file: Option<&WrapperFile>) -> Result<WrapperSetting
         MAX_WRAPPER_MAX_POSTS_PER_MIN,
     )?;
 
+    let comms_http_socket_str = set_text(&env.wrapper_comms_http_socket)
+        .map(str::to_owned)
+        .or_else(|| file.and_then(|w| w.comms_http_socket.clone()))
+        .filter(|s| !s.trim().is_empty());
+
+    let comms_guest_url = set_text(&env.wrapper_comms_guest_url)
+        .map(str::to_owned)
+        .or_else(|| file.and_then(|w| w.comms_guest_url.clone()))
+        .filter(|s| !s.trim().is_empty());
+
+    match (&comms_http_socket_str, &comms_guest_url) {
+        (Some(_), None) => {
+            return Err(invalid(
+                "wrapper.comms_guest_url",
+                "must be set when wrapper.comms_http_socket is configured",
+            ));
+        }
+        (None, Some(_)) => {
+            return Err(invalid(
+                "wrapper.comms_http_socket",
+                "must be set when wrapper.comms_guest_url is configured",
+            ));
+        }
+        _ => {}
+    }
+
+    let comms_http_socket = comms_http_socket_str.map(PathBuf::from);
+
     Ok(WrapperSettings {
         escalation_target,
         advisors,
         ask_timeout: Duration::from_secs(ask_timeout_secs),
         max_posts_per_min,
+        comms_http_socket,
+        comms_guest_url,
     })
 }
 
@@ -1821,6 +1863,45 @@ log_path = "/var/log/xat.jsonl"
         );
         assert_eq!(s.wrapper.ask_timeout, Duration::from_secs(45));
         assert_eq!(s.wrapper.max_posts_per_min, 12);
+    }
+
+    #[test]
+    fn load_should_parse_wrapper_comms_http_settings_and_refuse_partial_config() {
+        let valid_file = format!(
+            "{MINIMAL}chat_surface = \"wrapper\"\n\
+             [wrapper]\n\
+             comms_http_socket = \"/tmp/comms.sock\"\n\
+             comms_guest_url = \"http://127.0.0.1:8080/mcp\"\n"
+        );
+        let s = load(&valid_file, &Env::default()).expect("loads");
+        assert_eq!(
+            s.wrapper.comms_http_socket.as_deref(),
+            Some(Path::new("/tmp/comms.sock"))
+        );
+        assert_eq!(
+            s.wrapper.comms_guest_url.as_deref(),
+            Some("http://127.0.0.1:8080/mcp")
+        );
+
+        let partial_socket_only = format!(
+            "{MINIMAL}chat_surface = \"wrapper\"\n\
+             [wrapper]\n\
+             comms_http_socket = \"/tmp/comms.sock\"\n"
+        );
+        assert!(matches!(
+            load(&partial_socket_only, &Env::default()),
+            Err(ConfigError::Invalid { field, .. }) if field == "wrapper.comms_guest_url"
+        ));
+
+        let partial_url_only = format!(
+            "{MINIMAL}chat_surface = \"wrapper\"\n\
+             [wrapper]\n\
+             comms_guest_url = \"http://127.0.0.1:8080/mcp\"\n"
+        );
+        assert!(matches!(
+            load(&partial_url_only, &Env::default()),
+            Err(ConfigError::Invalid { field, .. }) if field == "wrapper.comms_http_socket"
+        ));
     }
 
     #[test]

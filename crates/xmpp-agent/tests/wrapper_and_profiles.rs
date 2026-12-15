@@ -4,7 +4,8 @@
 
 mod support;
 
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -484,4 +485,405 @@ async fn wrapper_mode_with_unix_transport_skips_comms_mcp_server_and_socket_whil
     if let Some(parent) = sock_path.parent() {
         let _ = std::fs::remove_dir_all(parent);
     }
+}
+
+async fn post_uds_http(sock: &Path, auth: Option<&str>, body: &str) -> (u16, Value) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::UnixStream::connect(sock)
+        .await
+        .expect("connect uds");
+    let mut req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    if let Some(token) = auth {
+        req.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    }
+    req.push_str("\r\n");
+    req.push_str(body);
+    let _ = stream.write_all(req.as_bytes()).await;
+
+    let mut resp = Vec::new();
+    let mut buf = [0u8; 1024];
+    loop {
+        let n = stream.read(&mut buf).await.unwrap();
+        if n == 0 {
+            break;
+        }
+        resp.extend_from_slice(&buf[..n]);
+        let text = String::from_utf8_lossy(&resp);
+        if let Some(idx) = text.find("\r\n\r\n") {
+            let header = &text[..idx];
+            let body_part = &text[idx + 4..];
+            let content_len = header
+                .lines()
+                .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
+                .and_then(|l| l.split(':').nth(1))
+                .and_then(|val| val.trim().parse::<usize>().ok());
+            if content_len.is_some_and(|len| body_part.len() >= len) {
+                break;
+            }
+        }
+    }
+    let text = String::from_utf8_lossy(&resp);
+    let parts: Vec<&str> = text.split("\r\n\r\n").collect();
+    let status_line = parts[0].lines().next().unwrap_or("");
+    let status_code: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let json_body: Value = if parts.len() > 1 && !parts[1].trim().is_empty() {
+        serde_json::from_str(parts[1].trim()).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+    (status_code, json_body)
+}
+
+#[tokio::test]
+async fn wrapper_mode_with_remote_transport_and_http_comms_injects_http_server_and_services_authenticated_calls()
+ {
+    let (harness_sock, bridge_task) = spawn_unix_fake_agent().await;
+    let temp_parent = std::env::temp_dir().join(format!(
+        "xat-comms-http-dir-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&temp_parent).unwrap();
+    std::fs::set_permissions(&temp_parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let http_sock_path = temp_parent.join("comms-http.sock");
+
+    let mut s = wrapper_settings();
+    s.harness.name = Some("guest-acp".to_owned());
+    s.harness.transport = HarnessTransport::Unix(harness_sock.clone());
+    s.harness.command.clear();
+    s.wrapper.comms_http_socket = Some(http_sock_path.clone());
+    s.wrapper.comms_guest_url = Some("http://127.0.0.1:18080/mcp".to_owned());
+
+    let rig = Rig::start(s).await;
+
+    // Verify socket was created with 0600 mode.
+    assert!(http_sock_path.exists());
+    let perms = std::fs::metadata(&http_sock_path)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(perms, 0o600);
+
+    // Query fake agent for injected mcp servers: comms MUST be present as McpServer::Http with Bearer token.
+    rig.say(ALICE, "mcpservers").await;
+    let mcp_raw = rig.chat.wait_for(ALICE, "\"comms\"").await;
+    let servers: Value = serde_json::from_str(&mcp_raw).expect("valid mcp json");
+    let comms_srv = servers
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|srv| srv["name"] == "comms")
+        .expect("comms server in mcpServers");
+    assert_eq!(comms_srv["url"], "http://127.0.0.1:18080/mcp");
+    let headers = comms_srv["headers"].as_array().expect("headers array");
+    let auth_header = headers
+        .iter()
+        .find(|h| h["name"] == "Authorization")
+        .expect("Authorization header");
+    let auth_val = auth_header["value"].as_str().expect("string auth value");
+    assert!(auth_val.starts_with("Bearer "));
+    let token = auth_val["Bearer ".len()..].to_owned();
+    assert_eq!(token.len(), 64);
+    assert!(token.chars().all(|c| c.is_ascii_hexdigit()));
+
+    // 1. Authenticated ask_advisor tool call over Streamable HTTP reaches mock XMPP chat.
+    let ask_sock = http_sock_path.clone();
+    let ask_token = token.clone();
+    let ask_body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "ask_advisor",
+            "arguments": {
+                "to": ARCHITECT,
+                "context": "ACP stream transport",
+                "question": "Should we default to vsock?"
+            }
+        }
+    })
+    .to_string();
+    let ask_task =
+        tokio::spawn(async move { post_uds_http(&ask_sock, Some(&ask_token), &ask_body).await });
+    let consult = rig.chat.wait_for(ARCHITECT, "[consult]").await;
+    assert!(consult.contains("vsock"), "{consult}");
+    rig.say(ARCHITECT, "Yes, default to vsock.").await;
+    let (ask_status, ask_resp) = ask_task.await.unwrap();
+    assert_eq!(ask_status, 200);
+    assert!(
+        ask_resp["result"]["isError"].is_null() || ask_resp["result"]["isError"] == false,
+        "{ask_resp:?}"
+    );
+    let text = ask_resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("Yes, default to vsock."), "{text}");
+
+    // 2. Authenticated discuss tool call over Streamable HTTP reaches mock XMPP chat.
+    let disc_body = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "discuss",
+            "arguments": {
+                "to": ARCHITECT,
+                "message": "Block 5 verification green."
+            }
+        }
+    })
+    .to_string();
+    let (disc_status, disc_resp) = post_uds_http(&http_sock_path, Some(&token), &disc_body).await;
+    assert_eq!(disc_status, 200);
+    assert!(
+        disc_resp["result"]["isError"].is_null() || disc_resp["result"]["isError"] == false,
+        "{disc_resp:?}"
+    );
+    rig.chat
+        .wait_for(ARCHITECT, "Block 5 verification green.")
+        .await;
+
+    // 3. Authenticated escalate tool call over Streamable HTTP reaches mock XMPP chat.
+    let esc_body = json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+            "name": "escalate",
+            "arguments": {
+                "reason": "blocker",
+                "detail": "Need decision on timeout ceiling."
+            }
+        }
+    })
+    .to_string();
+    let (esc_status, esc_resp) = post_uds_http(&http_sock_path, Some(&token), &esc_body).await;
+    assert_eq!(esc_status, 200);
+    assert!(
+        esc_resp["result"]["isError"].is_null() || esc_resp["result"]["isError"] == false,
+        "{esc_resp:?}"
+    );
+    let esc_posted = rig.chat.wait_for(DELEGATE, "[escalation:blocker]").await;
+    assert!(
+        esc_posted.contains("Need decision on timeout ceiling."),
+        "{esc_posted}"
+    );
+
+    rig.finish().await.expect("clean end");
+    bridge_task.abort();
+    if let Some(parent) = harness_sock.parent() {
+        let _ = std::fs::remove_dir_all(parent);
+    }
+
+    // Verify socket was unlinked on session drop, while caller-owned parent dir remains intact.
+    assert!(
+        !http_sock_path.exists(),
+        "comms http socket should be unlinked on drop"
+    );
+    assert!(
+        temp_parent.exists(),
+        "caller-owned parent dir must not be deleted by agent"
+    );
+    let _ = std::fs::remove_dir_all(&temp_parent);
+}
+
+#[tokio::test]
+async fn adversarial_comms_http_bearer_auth_and_policy_enforcement() {
+    let (harness_sock, bridge_task) = spawn_unix_fake_agent().await;
+    let temp_parent = std::env::temp_dir().join(format!(
+        "xat-comms-http-adv-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&temp_parent).unwrap();
+    std::fs::set_permissions(&temp_parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let http_sock_path = temp_parent.join("comms-http.sock");
+
+    let mut s = wrapper_settings();
+    s.harness.name = Some("guest-acp".to_owned());
+    s.harness.transport = HarnessTransport::Unix(harness_sock.clone());
+    s.harness.command.clear();
+    s.wrapper.comms_http_socket = Some(http_sock_path.clone());
+    s.wrapper.comms_guest_url = Some("http://127.0.0.1:18080/mcp".to_owned());
+    s.wrapper.max_posts_per_min = 3;
+
+    let rig = Rig::start(s).await;
+
+    // Retrieve expected bearer token.
+    rig.say(ALICE, "mcpservers").await;
+    let mcp_raw = rig.chat.wait_for(ALICE, "\"comms\"").await;
+    let servers: Value = serde_json::from_str(&mcp_raw).expect("valid mcp json");
+    let comms_srv = servers
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|srv| srv["name"] == "comms")
+        .expect("comms server in mcpServers");
+    let headers = comms_srv["headers"].as_array().expect("headers array");
+    let auth_header = headers
+        .iter()
+        .find(|h| h["name"] == "Authorization")
+        .expect("Authorization header");
+    let auth_val = auth_header["value"].as_str().expect("string auth value");
+    let token = auth_val["Bearer ".len()..].to_owned();
+
+    let disc_payload = json!({
+        "jsonrpc": "2.0",
+        "id": 100,
+        "method": "tools/call",
+        "params": {
+            "name": "discuss",
+            "arguments": {
+                "to": ARCHITECT,
+                "message": "Testing auth invariants."
+            }
+        }
+    })
+    .to_string();
+
+    // 1. Missing Authorization header returns HTTP 401 with zero XMPP messages (INV-8).
+    let (status_no_auth, _) = post_uds_http(&http_sock_path, None, &disc_payload).await;
+    assert_eq!(status_no_auth, 401);
+    rig.chat.assert_quiet().await;
+
+    // 2. Wrong token returns HTTP 401 with zero XMPP messages (INV-8).
+    let wrong_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let (status_wrong, _) = post_uds_http(&http_sock_path, Some(wrong_token), &disc_payload).await;
+    assert_eq!(status_wrong, 401);
+    rig.chat.assert_quiet().await;
+
+    // 3. Prefix-truncated token returns HTTP 401 with zero XMPP messages (INV-8).
+    let (status_trunc1, _) =
+        post_uds_http(&http_sock_path, Some(&token[..63]), &disc_payload).await;
+    assert_eq!(status_trunc1, 401);
+    let (status_trunc2, _) =
+        post_uds_http(&http_sock_path, Some(&token[..32]), &disc_payload).await;
+    assert_eq!(status_trunc2, 401);
+    rig.chat.assert_quiet().await;
+
+    // 4. Verify token bytes never logged anywhere (INV-7).
+    for ev in rig.log.events() {
+        let ev_str = format!("{ev:?}");
+        assert!(
+            !ev_str.contains(&token),
+            "token leaked in event log: {ev_str}"
+        );
+    }
+
+    // 5. Disallowed ask_advisor target refused (INV-8 policy pass-through).
+    let bad_ask = json!({
+        "jsonrpc": "2.0",
+        "id": 101,
+        "method": "tools/call",
+        "params": {
+            "name": "ask_advisor",
+            "arguments": {
+                "to": STRANGER,
+                "context": "ctx",
+                "question": "question"
+            }
+        }
+    })
+    .to_string();
+    let (status_bad_ask, resp_bad_ask) =
+        post_uds_http(&http_sock_path, Some(&token), &bad_ask).await;
+    assert_eq!(status_bad_ask, 200);
+    assert_eq!(resp_bad_ask["result"]["isError"], true);
+    rig.chat.assert_quiet().await;
+
+    // 6. Invalid escalate reason refused.
+    let bad_esc = json!({
+        "jsonrpc": "2.0",
+        "id": 102,
+        "method": "tools/call",
+        "params": {
+            "name": "escalate",
+            "arguments": {
+                "reason": "fyi",
+                "detail": "just checking"
+            }
+        }
+    })
+    .to_string();
+    let (status_bad_esc, resp_bad_esc) =
+        post_uds_http(&http_sock_path, Some(&token), &bad_esc).await;
+    assert_eq!(status_bad_esc, 200);
+    assert_eq!(resp_bad_esc["result"]["isError"], true);
+    rig.chat.assert_quiet().await;
+
+    // 7. Rate limit: burst > max_posts_per_min (3) is rate-limited.
+    for i in 0..3 {
+        let burst = json!({
+            "jsonrpc": "2.0",
+            "id": 200 + i,
+            "method": "tools/call",
+            "params": {
+                "name": "discuss",
+                "arguments": {
+                    "to": ARCHITECT,
+                    "message": format!("burst {i}")
+                }
+            }
+        })
+        .to_string();
+        let (st, resp) = post_uds_http(&http_sock_path, Some(&token), &burst).await;
+        assert_eq!(st, 200);
+        assert!(
+            resp["result"]["isError"].is_null() || resp["result"]["isError"] == false,
+            "{resp:?}"
+        );
+    }
+    // 4th message exceeds max_posts_per_min (3) and must be rate-limited
+    let burst_over = json!({
+        "jsonrpc": "2.0",
+        "id": 299,
+        "method": "tools/call",
+        "params": {
+            "name": "discuss",
+            "arguments": {
+                "to": ARCHITECT,
+                "message": "overflow burst"
+            }
+        }
+    })
+    .to_string();
+    let (st_over, resp_over) = post_uds_http(&http_sock_path, Some(&token), &burst_over).await;
+    assert_eq!(st_over, 200);
+    assert_eq!(resp_over["result"]["isError"], true);
+    let err_msg = resp_over["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        err_msg.contains("rate_limited"),
+        "expected rate_limited error, got: {err_msg}"
+    );
+
+    // 8. Payload exceeding max_body (2 MiB) is rejected with HTTP 413 Payload Too Large.
+    let oversized = "x".repeat(2 * 1024 * 1024 + 1024);
+    let (st_oversized, _) = post_uds_http(&http_sock_path, Some(&token), &oversized).await;
+    assert_eq!(st_oversized, 413);
+
+    // 9. Insecure parent directory refused (INV-8 safe transport).
+    let insecure_parent = temp_parent.join("insecure_dir");
+    std::fs::create_dir_all(&insecure_parent).unwrap();
+    std::fs::set_permissions(&insecure_parent, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let val_res = xmpp_agent::comms_http::validate_uds_parent_dir(&insecure_parent);
+    assert!(val_res.is_err(), "insecure 0777 parent dir must be refused");
+
+    rig.finish().await.expect("clean end");
+    bridge_task.abort();
+    if let Some(parent) = harness_sock.parent() {
+        let _ = std::fs::remove_dir_all(parent);
+    }
+    let _ = std::fs::remove_dir_all(&temp_parent);
 }

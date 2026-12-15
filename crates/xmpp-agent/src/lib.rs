@@ -6,6 +6,7 @@
 
 pub mod chat;
 pub mod comms;
+pub mod comms_http;
 pub mod config;
 pub mod directory_tools;
 pub mod directory_url;

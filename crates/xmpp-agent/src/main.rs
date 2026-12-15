@@ -89,6 +89,8 @@ fn read_env() -> Env {
         wrapper_advisors: var("XAT_WRAPPER_ADVISORS"),
         wrapper_ask_timeout_secs: var("XAT_WRAPPER_ASK_TIMEOUT_SECS"),
         wrapper_max_posts_per_min: var("XAT_WRAPPER_MAX_POSTS_PER_MIN"),
+        wrapper_comms_http_socket: var("XAT_WRAPPER_COMMS_HTTP_SOCKET"),
+        wrapper_comms_guest_url: var("XAT_WRAPPER_COMMS_GUEST_URL"),
     }
 }
 
