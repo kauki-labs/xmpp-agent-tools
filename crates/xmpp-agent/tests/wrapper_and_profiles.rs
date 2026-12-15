@@ -501,7 +501,7 @@ async fn post_uds_http(sock: &Path, auth: Option<&str>, body: &str) -> (u16, Val
     }
     req.push_str("\r\n");
     req.push_str(body);
-    stream.write_all(req.as_bytes()).await.unwrap();
+    let _ = stream.write_all(req.as_bytes()).await;
 
     let mut resp = Vec::new();
     let mut buf = [0u8; 1024];
@@ -868,7 +868,12 @@ async fn adversarial_comms_http_bearer_auth_and_policy_enforcement() {
         "expected rate_limited error, got: {err_msg}"
     );
 
-    // 8. Insecure parent directory refused (INV-8 safe transport).
+    // 8. Payload exceeding max_body (2 MiB) is rejected with HTTP 413 Payload Too Large.
+    let oversized = "x".repeat(2 * 1024 * 1024 + 1024);
+    let (st_oversized, _) = post_uds_http(&http_sock_path, Some(&token), &oversized).await;
+    assert_eq!(st_oversized, 413);
+
+    // 9. Insecure parent directory refused (INV-8 safe transport).
     let insecure_parent = temp_parent.join("insecure_dir");
     std::fs::create_dir_all(&insecure_parent).unwrap();
     std::fs::set_permissions(&insecure_parent, std::fs::Permissions::from_mode(0o777)).unwrap();

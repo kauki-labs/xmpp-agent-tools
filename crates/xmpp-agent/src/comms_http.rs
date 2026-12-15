@@ -10,7 +10,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -306,18 +306,15 @@ async fn handle_request(
     }
 
     let max_body = 2 * 1024 * 1024; // 2 MiB cap
-    let body_bytes = match req.into_body().collect().await {
-        Ok(collected) => {
-            let b = collected.to_bytes();
-            if b.len() > max_body {
+    let body_bytes = match Limited::new(req.into_body(), max_body).collect().await {
+        Ok(collected) => collected.to_bytes(),
+        Err(err) => {
+            if err.downcast_ref::<LengthLimitError>().is_some() {
                 return Ok(Response::builder()
                     .status(StatusCode::PAYLOAD_TOO_LARGE)
                     .body(Full::new(Bytes::from("Payload Too Large")))
                     .unwrap_or_default());
             }
-            b
-        }
-        Err(_) => {
             return Ok(Response::builder()
                 .status(StatusCode::BAD_REQUEST)
                 .body(Full::new(Bytes::from("Bad Request")))
