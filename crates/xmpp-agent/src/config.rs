@@ -177,14 +177,16 @@ impl PermissionMode {
     }
 }
 
-/// Where the agent talks to people: in direct messages, or in the rooms it joins. Chosen at start; there is no switch at run time.
+/// Where the agent talks to people: in direct messages, in the rooms it joins, or both. Chosen at start; there is no switch at run time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ChatMode {
     /// Direct messages from the JIDs in `allowed`.
     #[default]
     Dm,
-    /// The rooms in `join_rooms`.
+    /// The rooms in `join_rooms`, one ACP session per room.
     Rooms,
+    /// Both direct messages from `allowed` and the rooms in `join_rooms`, sharing one ACP session.
+    Both,
 }
 
 /// Default of `room_rate_limit`: messages per minute per room.
@@ -267,7 +269,7 @@ pub struct Env {
     pub directory_document: Option<String>,
     /// `XAT_ROOMS_CONFIG`.
     pub rooms_config: Option<String>,
-    /// `XAT_CHAT`: `dm` or `rooms`.
+    /// `XAT_CHAT`: `dm`, `rooms`, or `both`.
     pub chat: Option<String>,
     /// `XAT_JOIN_ROOMS`: bare room JIDs separated by commas or whitespace.
     pub join_rooms: Option<String>,
@@ -904,7 +906,8 @@ impl Settings {
             Some(name) => match name.as_str() {
                 "dm" => ChatMode::Dm,
                 "rooms" => ChatMode::Rooms,
-                _ => return Err(invalid("chat", "must be dm or rooms")),
+                "both" => ChatMode::Both,
+                _ => return Err(invalid("chat", "must be dm, rooms, or both")),
             },
         };
         let rooms = match set(&env.join_rooms) {
@@ -912,10 +915,11 @@ impl Settings {
             None => raw.join_rooms.clone().unwrap_or_default(),
         };
         let join_rooms = join_rooms(&rooms, &jid)?;
-        if chat == ChatMode::Rooms && join_rooms.is_empty() {
+        let uses_rooms = matches!(chat, ChatMode::Rooms | ChatMode::Both);
+        if uses_rooms && join_rooms.is_empty() {
             return Err(invalid(
                 "join_rooms",
-                "needs at least one room in rooms mode",
+                "needs at least one room in rooms or both mode",
             ));
         }
         let room_nick = match set(&env.room_nick).or_else(|| raw.room_nick.clone()) {
@@ -928,7 +932,7 @@ impl Settings {
             }
             None => {
                 let local = jid.split_once('@').map_or("", |(local, _)| local);
-                if chat == ChatMode::Rooms && !is_nick(local) {
+                if uses_rooms && !is_nick(local) {
                     return Err(invalid(
                         "room_nick",
                         "set it: the JID's local part is not a usable nickname",

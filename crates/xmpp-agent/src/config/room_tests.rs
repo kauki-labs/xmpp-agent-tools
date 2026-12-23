@@ -95,9 +95,10 @@ fn the_nick_should_default_to_the_local_part_of_the_jid() {
 #[rstest]
 #[case("room")]
 #[case("Rooms")]
+#[case("Both")]
 #[case("")]
 #[case("dm,rooms")]
-fn chat_should_be_dm_or_rooms_and_nothing_else(#[case] value: &str) {
+fn chat_should_be_dm_rooms_or_both_and_nothing_else(#[case] value: &str) {
     invalid(
         load(&format!("{MINIMAL}chat = \"{value}\"\n"), &Env::default()),
         "chat",
@@ -298,6 +299,7 @@ fn an_unknown_key_next_to_the_room_keys_should_still_be_refused() {
 fn both_mode_should_load_rooms_nick_and_limits_from_the_file() {
     let file = both_file("room_nick = \"helper\"\nroom_rate_limit = 20\nagent_turn_cap = 5\n");
     let s = load(&file, &Env::default()).expect("chat = both should be accepted");
+    assert_eq!(s.chat, ChatMode::Both);
     assert_eq!(s.join_rooms, ["plans@rooms.chat.example.org"]);
     assert_eq!(s.room_nick, "helper");
     assert_eq!(s.room_rate_limit, 20);
@@ -312,6 +314,7 @@ fn both_mode_should_be_selectable_through_xat_chat_env() {
         ..Env::default()
     };
     let s = load(&file, &env).expect("XAT_CHAT=both should be accepted");
+    assert_eq!(s.chat, ChatMode::Both);
     assert_eq!(s.join_rooms, ["plans@rooms.chat.example.org"]);
 }
 

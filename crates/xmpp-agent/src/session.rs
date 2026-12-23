@@ -76,6 +76,8 @@ struct Waiting {
     acp_id: String,
     tool: String,
     options: Vec<PermOption>,
+    /// When set, approval timeout notices go to this room instead of direct messages to approvers.
+    notify_room: Option<String>,
 }
 
 /// Who initiated an active turn.
@@ -134,8 +136,10 @@ pub struct Session<C, L> {
     /// Humans who were told the agent is gone; cleared by `/new`.
     told_dead: HashSet<String>,
     waiting: HashMap<String, Waiting>,
-    /// Set in room mode: the room this loop serves and its limits.
-    room: Option<RoomState>,
+    /// Whether this loop accepts direct messages (`true` in `dm` and `both` modes, `false` in `rooms` mode).
+    accept_dm: bool,
+    /// Rooms this loop serves, keyed by lowercased bare room JID, each with its own rate limit and turn cap.
+    rooms: HashMap<String, RoomState>,
     /// The clock of the limiters, in seconds since the loop was built.
     clock: Instant,
     metrics: Scope,
@@ -247,7 +251,8 @@ impl<C: Chat, L: Log> Session<C, L> {
             stopped: false,
             told_dead: HashSet::new(),
             waiting: HashMap::new(),
-            room: None,
+            accept_dm: true,
+            rooms: HashMap::new(),
             clock: started,
             metrics: Scope::none(),
             signing: None,
@@ -310,14 +315,35 @@ impl<C: Chat, L: Log> Session<C, L> {
 
     /// A loop for one room: it answers in `room` and takes only the room's messages. The settings carry the nickname and the limits.
     pub fn new_room(settings: Settings, chat: C, log: L, room: &str) -> Self {
+        let key = room.to_lowercase();
         let state = RoomState {
-            jid: room.to_lowercase(),
+            jid: key.clone(),
             nick: settings.room_nick.clone(),
             limiter: RateLimiter::new(settings.room_rate_limit),
             cap: TurnCap::new(settings.agent_turn_cap),
         };
         let mut session = Self::new(settings, chat, log);
-        session.room = Some(state);
+        session.accept_dm = false;
+        session.rooms.insert(key, state);
+        session
+    }
+
+    /// A loop for both direct messages and `rooms` over one ACP session.
+    ///
+    /// Replies, approvals, and error notices route back to whichever channel originated the turn.
+    pub fn new_both(settings: Settings, chat: C, log: L, rooms: &[String]) -> Self {
+        let mut session = Self::new(settings, chat, log);
+        session.accept_dm = true;
+        for room in rooms {
+            let key = room.to_lowercase();
+            let state = RoomState {
+                jid: key.clone(),
+                nick: session.settings.room_nick.clone(),
+                limiter: RateLimiter::new(session.settings.room_rate_limit),
+                cap: TurnCap::new(session.settings.agent_turn_cap),
+            };
+            session.rooms.insert(key, state);
+        }
         session
     }
 
@@ -352,7 +378,7 @@ impl<C: Chat, L: Log> Session<C, L> {
                 _ = tick.tick() => {
                     let due = self.broker().tick();
                     for decision in due {
-                        self.apply(decision, None).await;
+                        self.apply(decision, None, None).await;
                     }
                     self.expire_asks();
                 }
@@ -561,9 +587,22 @@ impl<C: Chat, L: Log> Session<C, L> {
         }
     }
 
-    /// Everything goes to the room in room mode, whoever it is for.
+    fn is_room(&self, target: &str) -> bool {
+        self.rooms.contains_key(&target.to_lowercase())
+    }
+
+    /// In room-only mode (`!accept_dm`), return the single room JID that receives every outbound message.
+    fn room_only_jid(&self) -> Option<&str> {
+        if self.accept_dm {
+            None
+        } else {
+            self.rooms.values().next().map(|state| state.jid.as_str())
+        }
+    }
+
+    /// In room-only mode every message goes to the room; in DM and hybrid (`both`) modes it goes to `to`.
     async fn say(&self, to: &str, body: &str) {
-        let to = self.room.as_ref().map_or(to, |room| room.jid.as_str());
+        let to = self.room_only_jid().unwrap_or(to);
         self.send_direct(to, body).await;
     }
 
@@ -576,7 +615,7 @@ impl<C: Chat, L: Log> Session<C, L> {
     }
 
     async fn typing(&self, to: &str, state: &str) {
-        if self.room.is_some() {
+        if !self.accept_dm || self.is_room(to) {
             return; // a typing indication in a room tells everyone nothing useful
         }
         // A lost typing indication is not worth a log line.
@@ -780,8 +819,8 @@ impl<C: Chat, L: Log> Session<C, L> {
     }
 
     async fn on_chat(&mut self, event: Event) {
-        if self.room.is_none() {
-            // in room mode the process counts a reconnect once, not once per room
+        if self.accept_dm {
+            // in room-only mode the process counts a reconnect once, not once per room
             self.metrics.event(&event);
         }
         match event {
@@ -789,8 +828,8 @@ impl<C: Chat, L: Log> Session<C, L> {
             Event::Chat {
                 replaces: Some(_), ..
             } => {}
-            // In room mode a direct message is not for this loop, and in direct-message mode a room message is not.
-            Event::Chat { .. } if self.room.is_some() => {}
+            // In room-only mode a direct message is not for this loop.
+            Event::Chat { .. } if !self.accept_dm => {}
             Event::Chat { from, body, .. } => self.on_message(&from, &body).await,
             Event::Groupchat {
                 replaces: None,
@@ -821,7 +860,7 @@ impl<C: Chat, L: Log> Session<C, L> {
             self.log.record(&LogEvent::IgnoredSender { from: sender });
             return;
         }
-        let Inbound::Take { text, signed } = self.inbound(&sender, body) else {
+        let Inbound::Take { text, signed } = self.inbound(&sender, body, None) else {
             return;
         };
         if self.try_resolve_ask(&sender, None, &text) {
@@ -833,12 +872,13 @@ impl<C: Chat, L: Log> Session<C, L> {
             return;
         }
         if self
-            .approval_reply(&sender, &text, may_talk, signed.is_some())
+            .approval_reply(&sender, &sender, &text, may_talk, signed.is_some(), None)
             .await
         {
             return;
         }
-        self.dispatch(&sender, &text, signed.as_ref()).await;
+        self.dispatch(&sender, &sender, &text, signed.as_ref())
+            .await;
     }
 
     /// A message of a room, with the rules of room mode: the sender's real JID must be allowed or an approver, an approver's answer to a
@@ -851,16 +891,14 @@ impl<C: Chat, L: Log> Session<C, L> {
         real_jid: Option<String>,
         body: &str,
     ) {
-        let Some(state) = self.room.as_ref() else {
-            return;
-        };
-        if room != state.jid {
+        let room_jid = room.to_lowercase();
+        if !self.rooms.contains_key(&room_jid) {
             return;
         }
         let Some(real) = real_jid else {
-            self.count_refused(body);
+            self.count_refused(Some(&room_jid), body);
             self.log.record(&LogEvent::IgnoredSender {
-                from: format!("{room}/{nick}"),
+                from: format!("{room_jid}/{nick}"),
             });
             return;
         };
@@ -869,23 +907,31 @@ impl<C: Chat, L: Log> Session<C, L> {
         let is_approver = self.settings.approvers.contains(&sender);
         let is_advisor = self.settings.wrapper.advisors.contains(&sender);
         if !may_talk && !is_approver && !is_advisor {
-            self.count_refused(body);
+            self.count_refused(Some(&room_jid), body);
             self.log.record(&LogEvent::IgnoredSender { from: sender });
             return;
         }
-        let Inbound::Take { text: body, signed } = self.inbound(&sender, body) else {
+        let Inbound::Take { text: body, signed } = self.inbound(&sender, body, Some(&room_jid))
+        else {
             return;
         };
-        if self.try_resolve_ask(&sender, Some(room), &body) {
+        if self.try_resolve_ask(&sender, Some(&room_jid), &body) {
             return;
         }
         if !may_talk && !is_approver {
-            self.count_refused(&body);
+            self.count_refused(Some(&room_jid), &body);
             self.log.record(&LogEvent::IgnoredSender { from: sender });
             return;
         }
         if self
-            .approval_reply(&sender, &body, may_talk, signed.is_some())
+            .approval_reply(
+                &sender,
+                &room_jid,
+                &body,
+                may_talk,
+                signed.is_some(),
+                Some(&room_jid),
+            )
             .await
         {
             return;
@@ -895,11 +941,11 @@ impl<C: Chat, L: Log> Session<C, L> {
         let accepted = signed.is_some() || !self.settings.signing.require_prompts;
         if may_talk && !from_agent && accepted {
             // a human spoke: the count of agent turns starts again, whether or not the message was for the agent
-            if let Some(state) = self.room.as_mut() {
+            if let Some(state) = self.rooms.get_mut(&room_jid) {
                 state.cap.admit(false);
             }
         }
-        let text = self.addressed_text(&body);
+        let text = self.addressed_text(&room_jid, &body);
         let Some(text) = text else {
             self.metrics.dropped(Dropped::NotAddressed);
             return;
@@ -907,7 +953,7 @@ impl<C: Chat, L: Log> Session<C, L> {
         let now = self.clock.elapsed().as_secs_f64();
         // The cap is asked first and counted last: a message the cap refuses must not use a token of the rate limit, and a message the
         // limit refuses must not count as an agent turn.
-        let refused = self.room.as_mut().and_then(|state| {
+        let refused = self.rooms.get_mut(&room_jid).and_then(|state| {
             if !state.cap.would_admit(from_agent) {
                 return Some(Dropped::TurnCap);
             }
@@ -927,21 +973,25 @@ impl<C: Chat, L: Log> Session<C, L> {
             });
             return;
         }
-        self.dispatch(&sender, &text, signed.as_ref()).await;
+        self.dispatch(&sender, &room_jid, &text, signed.as_ref())
+            .await;
     }
 
     /// The text of a room message that is for the agent, or `None`.
-    fn addressed_text(&self, body: &str) -> Option<String> {
+    fn addressed_text(&self, room_jid: &str, body: &str) -> Option<String> {
         let names: Vec<&str> = self.harness_commands.iter().map(String::as_str).collect();
         let blocked = self.blocked_commands();
-        let nick = self.room.as_ref().map_or("", |state| state.nick.as_str());
+        let nick = self
+            .rooms
+            .get(room_jid)
+            .map_or("", |state| state.nick.as_str());
         addressed(body, nick, &names, &blocked)
     }
 
     /// Count a message of a sender who may not talk to the agent. In a room only a message that asks the agent for something is a
     /// refused request; the rest is chatter that nobody answers anyway and counts as `not_addressed`.
-    fn count_refused(&self, body: &str) {
-        let why = if self.room.is_some() && self.addressed_text(body).is_none() {
+    fn count_refused(&self, room_jid: Option<&str>, body: &str) {
+        let why = if room_jid.is_some_and(|room| self.addressed_text(room, body).is_none()) {
             Dropped::NotAddressed
         } else {
             Dropped::SenderNotAllowed
@@ -954,9 +1004,11 @@ impl<C: Chat, L: Log> Session<C, L> {
     async fn approval_reply(
         &mut self,
         sender: &str,
+        reply_to: &str,
         body: &str,
         may_talk: bool,
         verified: bool,
+        room_jid: Option<&str>,
     ) -> bool {
         // When approvals must be signed, an approver's unsigned answer to a request that waits is ignored before it can decide anything.
         if !verified
@@ -974,7 +1026,7 @@ impl<C: Chat, L: Log> Session<C, L> {
         match reply.kind {
             ReplyKind::NotAReply if may_talk => false,
             ReplyKind::NotAReply => {
-                self.count_refused(body);
+                self.count_refused(room_jid, body);
                 self.log.record(&LogEvent::IgnoredSender {
                     from: sender.to_owned(),
                 });
@@ -987,10 +1039,10 @@ impl<C: Chat, L: Log> Session<C, L> {
                     _ => reply.notice.clone(),
                 };
                 if !notice.is_empty() {
-                    self.say(sender, &notice).await;
+                    self.say(reply_to, &notice).await;
                 }
                 if let Some(decision) = reply.decision {
-                    self.apply(decision, Some(sender)).await;
+                    self.apply(decision, Some(sender), Some(reply_to)).await;
                 }
                 true
             }
@@ -1000,12 +1052,12 @@ impl<C: Chat, L: Log> Session<C, L> {
                 } else {
                     reply.notice
                 };
-                self.say(sender, &notice).await;
+                self.say(reply_to, &notice).await;
                 true
             }
             ReplyKind::UnknownRequest | ReplyKind::Ambiguous | ReplyKind::Invalid => {
                 if !reply.notice.is_empty() {
-                    self.say(sender, &reply.notice).await;
+                    self.say(reply_to, &reply.notice).await;
                 }
                 true
             }
@@ -1013,7 +1065,13 @@ impl<C: Chat, L: Log> Session<C, L> {
     }
 
     /// Route a message that is for the agent and act on it.
-    async fn dispatch(&mut self, sender: &str, body: &str, signed: Option<&Signed>) {
+    async fn dispatch(
+        &mut self,
+        sender: &str,
+        reply_to: &str,
+        body: &str,
+        signed: Option<&Signed>,
+    ) {
         let routed = {
             let names: Vec<&str> = self.harness_commands.iter().map(String::as_str).collect();
             let blocked = self.blocked_commands();
@@ -1042,15 +1100,15 @@ impl<C: Chat, L: Log> Session<C, L> {
                             ..signed.clone()
                         },
                     );
-                    self.prompt(sender, &text).await;
+                    self.prompt(reply_to, &text).await;
                 }
-                None => self.prompt(sender, &prompt.text).await,
+                None => self.prompt(reply_to, &prompt.text).await,
             },
-            Routed::Harness(command) => self.prompt(sender, &command.text).await,
-            Routed::Local(command) => self.local(sender, &command).await,
+            Routed::Harness(command) => self.prompt(reply_to, &command.text).await,
+            Routed::Local(command) => self.local(reply_to, &command).await,
             Routed::Rejected(rejected) => {
                 if let Some(text) = rejection_text(&rejected) {
-                    self.say(sender, &text).await;
+                    self.say(reply_to, &text).await;
                 }
             }
         }
@@ -1059,7 +1117,7 @@ impl<C: Chat, L: Log> Session<C, L> {
     /// Look at a message for a signature. A message with no signed block comes back with its marker-like text made harmless. A signed
     /// one is checked against the key bound to the sender, the room (or the agent's own JID), the time and the replay memory, and
     /// comes back as its body; a refusal is logged with a fixed reason and never with the message, and the message goes no further.
-    fn inbound(&mut self, sender: &str, body: &str) -> Inbound {
+    fn inbound(&mut self, sender: &str, body: &str, room_jid: Option<&str>) -> Inbound {
         let Some((keys, wall)) = self
             .signing
             .as_ref()
@@ -1079,10 +1137,7 @@ impl<C: Chat, L: Log> Session<C, L> {
         let now = wall();
         let window = i64::from(self.settings.signing.window_secs);
         let skew = i64::from(self.settings.signing.skew_secs);
-        let target = self
-            .room
-            .as_ref()
-            .map_or_else(|| bare(&self.settings.jid), |state| state.jid.clone());
+        let target = room_jid.map_or_else(|| bare(&self.settings.jid), str::to_owned);
         let signed = match keys.verify(sender, body, now) {
             Ok(signed) => signed,
             Err(refusal) => return self.refuse_signature(sender, refusal.as_str()),
@@ -1097,10 +1152,9 @@ impl<C: Chat, L: Log> Session<C, L> {
         }
         // In a room the agent must be named, so one signature cannot answer the requests of two agents; a one-to-one chat names it by
         // the `to:` line. The text the broker and the router see is the text after the name.
-        let named = if self.room.is_some() {
-            self.addressed_text(&signed.body)
-        } else {
-            Some(signed.body.clone())
+        let named = match room_jid {
+            Some(room) => self.addressed_text(room, &signed.body),
+            None => Some(signed.body.clone()),
         };
         let aims = self
             .broker()
@@ -1537,6 +1591,13 @@ impl<C: Chat, L: Log> Session<C, L> {
                 return;
             }
         };
+        let notify_room = match self.room_only_jid() {
+            Some(room) => Some(room.to_owned()),
+            None => match self.turns.front() {
+                Some(TurnOrigin::Human(to)) if self.is_room(to) => Some(to.clone()),
+                _ => None,
+            },
+        };
         if let Some(decision) = submitted.decision {
             self.waiting.insert(
                 decision.request.request_id.clone(),
@@ -1544,9 +1605,10 @@ impl<C: Chat, L: Log> Session<C, L> {
                     acp_id,
                     tool,
                     options,
+                    notify_room,
                 },
             );
-            self.apply(decision, None).await;
+            self.apply(decision, None, None).await;
             return;
         }
         let (Some(request), Some(text)) = (submitted.request, submitted.text) else {
@@ -1579,10 +1641,15 @@ impl<C: Chat, L: Log> Session<C, L> {
                 acp_id,
                 tool,
                 options,
+                notify_room: notify_room.clone(),
             },
         );
-        for approver in self.settings.approvers.clone() {
-            self.say(&approver, &text).await;
+        if let Some(room) = &notify_room {
+            self.say(room, &text).await;
+        } else {
+            for approver in self.settings.approvers.clone() {
+                self.say(&approver, &text).await;
+            }
         }
     }
 
@@ -1597,8 +1664,8 @@ impl<C: Chat, L: Log> Session<C, L> {
     }
 
     /// Turn a broker decision into the agent's answer, and tell the agent why when it was denied for a reason.
-    /// `by` is the approver whose answer made the decision; none for a timeout or a remembered answer.
-    async fn apply(&mut self, decision: Decision, by: Option<&str>) {
+    /// `by` is the approver's bare JID (checked against `allowed`); `reply_to` is the fallback reply channel when no turn is queued.
+    async fn apply(&mut self, decision: Decision, by: Option<&str>, reply_to: Option<&str>) {
         let Some(waiting) = self.waiting.remove(&decision.request.request_id) else {
             return;
         };
@@ -1611,8 +1678,12 @@ impl<C: Chat, L: Log> Session<C, L> {
         }
         let follow_up = match decision.reason {
             ApprovalReason::Timeout => {
-                for approver in self.settings.approvers.clone() {
-                    self.say(&approver, &decision.notice).await;
+                if let Some(room) = &waiting.notify_room {
+                    self.say(room, &decision.notice).await;
+                } else {
+                    for approver in self.settings.approvers.clone() {
+                        self.say(&approver, &decision.notice).await;
+                    }
                 }
                 Some(blocked_prompt(&waiting.tool))
             }
@@ -1630,7 +1701,7 @@ impl<C: Chat, L: Log> Session<C, L> {
                 Some(TurnOrigin::Human(to)) => self.prompt(&to, &text).await,
                 Some(TurnOrigin::Automated) => self.prompt_automated(&text).await,
                 None => {
-                    if let Some(to) = by {
+                    if let Some(to) = reply_to.or(by) {
                         self.prompt(to, &text).await;
                     }
                 }
@@ -1657,16 +1728,20 @@ impl<C: Chat, L: Log> Session<C, L> {
             "The agent stopped ({}). Send /new to start a new session.",
             clean(&reason)
         );
-        let targets = match owner {
-            Some(TurnOrigin::Human(to)) => vec![to],
-            _ if self.settings.chat_surface == ChatSurface::Wrapper => {
-                if let Some(target) = self.settings.wrapper.escalation_target.clone() {
-                    vec![target]
-                } else {
-                    self.settings.approvers.clone()
+        let targets = if let Some(room) = self.room_only_jid() {
+            vec![room.to_owned()]
+        } else {
+            match owner {
+                Some(TurnOrigin::Human(to)) => vec![to],
+                _ if self.settings.chat_surface == ChatSurface::Wrapper => {
+                    if let Some(target) = self.settings.wrapper.escalation_target.clone() {
+                        vec![target]
+                    } else {
+                        self.settings.approvers.clone()
+                    }
                 }
+                _ => self.settings.allowed.clone(),
             }
-            _ => self.settings.allowed.clone(),
         };
         for to in targets {
             if self.told_dead.contains(&to) {

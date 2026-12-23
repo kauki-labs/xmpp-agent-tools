@@ -61,23 +61,30 @@ Unknown keys are refused at every level, `[directory]` and `[rooms]` included. `
 - The operational log is one JSON object per line: starts, stops, approvals asked and decided, errors. It holds no message body and
   no secret.
 
-## Room mode
+## Room mode and hybrid (`both`) mode
 
-`chat = "rooms"` (env `XAT_CHAT`) makes the agent work in the rooms of `join_rooms` instead of in direct messages. The mode is chosen at
-start; there is no switch at run time, and a direct message is ignored in room mode.
+`chat = "rooms"` (env `XAT_CHAT`) makes the agent work in the rooms of `join_rooms` instead of in direct messages. `chat = "both"` joins
+every room in `join_rooms` and serves both direct messages and those rooms through one shared ACP session (suitable for single-client
+remote harnesses such as a `sandy` Unix socket). The mode is chosen at start; there is no switch at run time, and a direct message is
+ignored in `rooms` mode.
 
 | Key | Env | Meaning |
 | --- | --- | ------- |
-| `chat` | `XAT_CHAT` | `dm` (default) or `rooms`. |
-| `join_rooms` | `XAT_JOIN_ROOMS` | Bare room JIDs on the agent's domain or a subdomain. At least one in `rooms` mode. Joined at start and again after a reconnect. |
+| `chat` | `XAT_CHAT` | `dm` (default), `rooms`, or `both`. |
+| `join_rooms` | `XAT_JOIN_ROOMS` | Bare room JIDs on the agent's domain or a subdomain. At least one in `rooms` or `both` mode. Joined at start and again after a reconnect. |
 | `room_nick` | `XAT_ROOM_NICK` | The nickname in every room. Default: the local part of the agent's JID. |
 | `room_rate_limit` | `XAT_ROOM_RATE_LIMIT` | Messages per minute per room that the agent takes. Default 6, 1 to 600. |
 | `agent_turn_cap` | `XAT_AGENT_TURN_CAP` | Consecutive turns that `bot-*` and `sbx-*` accounts may start in a room until a human speaks. Under `require_signed_prompts` an unsigned message is not a human speaking. Default 2, 1 to 50. |
 
 A bad value refuses to start (exit 2). There is no value for "unlimited".
 
-Each room has its own loop: its own agent process and ACP session, its own approvals and turn queue. Two rooms never share context, and
-`/stop`, `/new` and `/status` act on the room they are sent in. Everything the loop says goes to the room as a groupchat message.
+Each room in `rooms` mode has its own loop: its own agent process and ACP session, its own approvals and turn queue. Two rooms never share
+context, and `/stop`, `/new` and `/status` act on the room they are sent in. Everything the loop says goes to the room as a groupchat
+message.
+
+In `both` mode, one loop and one ACP session serve direct messages and every room in `join_rooms`. Replies, local commands, and approval
+prompts route back to whichever channel originated the turn (groupchat for room turns, direct message with chat states for DM turns). Each
+joined room keeps its own rate limit and agent turn cap, while room messages still follow the addressing and real-JID rules below.
 
 Rules, in the order they apply to a message of a joined room:
 
