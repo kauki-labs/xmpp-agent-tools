@@ -38,7 +38,7 @@ use crate::format::{
     status_text, tool_line, turn_messages,
 };
 use crate::log::{ERROR_MAX_CHARS, Log, LogEvent};
-use crate::metrics::{CommsOutcome, CommsTool, Dropped, Scope};
+use crate::metrics::{CommsOutcome, CommsTool, Dropped, Metrics, Scope};
 use crate::rooms::{RateLimiter, TurnCap, addressed, is_agent_jid};
 
 /// The approvals context: there is one conversation, so one context.
@@ -163,6 +163,7 @@ struct RoomState {
     nick: String,
     limiter: RateLimiter,
     cap: TurnCap,
+    metrics: Scope,
 }
 
 /// What `Session::inbound` makes of a message.
@@ -288,6 +289,15 @@ impl<C: Chat, L: Log> Session<C, L> {
         self
     }
 
+    /// Attach per-room metric scopes for hybrid (`both`) mode so room drops, turns, and approvals carry `room="..."` labels.
+    #[must_use]
+    pub fn with_room_metrics(mut self, metrics: &Metrics) -> Self {
+        for (jid, state) in &mut self.rooms {
+            state.metrics = metrics.scope(Some(jid));
+        }
+        self
+    }
+
     /// Attach a channel that injects automated/background prompts into the running loop.
     #[must_use]
     pub fn with_automated_prompts(mut self, rx: mpsc::Receiver<String>) -> Self {
@@ -321,6 +331,7 @@ impl<C: Chat, L: Log> Session<C, L> {
             nick: settings.room_nick.clone(),
             limiter: RateLimiter::new(settings.room_rate_limit),
             cap: TurnCap::new(settings.agent_turn_cap),
+            metrics: Scope::none(),
         };
         let mut session = Self::new(settings, chat, log);
         session.accept_dm = false;
@@ -341,6 +352,7 @@ impl<C: Chat, L: Log> Session<C, L> {
                 nick: session.settings.room_nick.clone(),
                 limiter: RateLimiter::new(session.settings.room_rate_limit),
                 cap: TurnCap::new(session.settings.agent_turn_cap),
+                metrics: Scope::none(),
             };
             session.rooms.insert(key, state);
         }
@@ -589,6 +601,17 @@ impl<C: Chat, L: Log> Session<C, L> {
 
     fn is_room(&self, target: &str) -> bool {
         self.rooms.contains_key(&target.to_lowercase())
+    }
+
+    /// Return the per-room metrics scope when `target` is a joined room with its own scope, else the loop's default scope.
+    fn scope_for(&self, target: Option<&str>) -> &Scope {
+        if let Some(target) = target
+            && let Some(state) = self.rooms.get(&target.to_lowercase())
+            && state.metrics.is_active()
+        {
+            return &state.metrics;
+        }
+        &self.metrics
     }
 
     /// In room-only mode (`!accept_dm`), return the single room JID that receives every outbound message.
@@ -947,7 +970,8 @@ impl<C: Chat, L: Log> Session<C, L> {
         }
         let text = self.addressed_text(&room_jid, &body);
         let Some(text) = text else {
-            self.metrics.dropped(Dropped::NotAddressed);
+            self.scope_for(Some(&room_jid))
+                .dropped(Dropped::NotAddressed);
             return;
         };
         let now = self.clock.elapsed().as_secs_f64();
@@ -967,7 +991,7 @@ impl<C: Chat, L: Log> Session<C, L> {
             None
         });
         if let Some(why) = refused {
-            self.metrics.dropped(why);
+            self.scope_for(Some(&room_jid)).dropped(why);
             self.log.record(&LogEvent::Error {
                 what: "room limit: a message was dropped".to_owned(),
             });
@@ -996,7 +1020,7 @@ impl<C: Chat, L: Log> Session<C, L> {
         } else {
             Dropped::SenderNotAllowed
         };
-        self.metrics.dropped(why);
+        self.scope_for(room_jid).dropped(why);
     }
 
     /// An approver's answer to a pending approval. `true` when the message was dealt with here and must go no further. An approver may
@@ -1416,7 +1440,7 @@ impl<C: Chat, L: Log> Session<C, L> {
         self.typing(sender, "composing").await;
         let sent = agent.prompt(text).await;
         if sent.is_ok() {
-            self.metrics.turn_started();
+            self.scope_for(Some(sender)).turn_started();
             self.metrics.set_busy(true);
         }
         if let Err(error) = sent {
@@ -1463,7 +1487,7 @@ impl<C: Chat, L: Log> Session<C, L> {
         let closed = self.broker().close();
         for decision in closed {
             if let Some(waiting) = self.waiting.remove(&decision.request.request_id) {
-                self.log_decision(&decision, &waiting.tool);
+                self.log_decision(&decision, &waiting);
                 self.answer_agent(&waiting.acp_id, None).await;
             }
         }
@@ -1476,19 +1500,19 @@ impl<C: Chat, L: Log> Session<C, L> {
         let closed = self.broker().close();
         for decision in closed {
             if let Some(waiting) = self.waiting.remove(&decision.request.request_id) {
-                self.log_decision(&decision, &waiting.tool);
+                self.log_decision(&decision, &waiting);
             }
         }
         self.waiting.clear();
         self.broker().forget(CONTEXT);
     }
 
-    fn log_decision(&self, decision: &Decision, tool: &str) {
-        self.metrics
+    fn log_decision(&self, decision: &Decision, waiting: &Waiting) {
+        self.scope_for(waiting.notify_room.as_deref())
             .approval_decided(decision.behavior, decision.reason);
         self.log.record(&LogEvent::ApprovalDecided {
             request_id: decision.request.request_id.clone(),
-            tool: tool.to_owned(),
+            tool: waiting.tool.clone(),
             behavior: decision.behavior.as_str().to_owned(),
             reason: decision.reason.as_str().to_owned(),
         });
@@ -1524,7 +1548,11 @@ impl<C: Chat, L: Log> Session<C, L> {
             }
             Some(AgentEvent::Done { stop_reason }) => {
                 let owner = self.turns.pop_front();
-                self.metrics.turn_ended(&stop_reason);
+                let metric_target = match &owner {
+                    Some(TurnOrigin::Human(to)) => Some(to.as_str()),
+                    _ => None,
+                };
+                self.scope_for(metric_target).turn_ended(&stop_reason);
                 self.metrics.set_busy(!self.turns.is_empty());
                 self.stopped = false;
                 let text = std::mem::take(&mut self.turn_text);
@@ -1616,7 +1644,7 @@ impl<C: Chat, L: Log> Session<C, L> {
                 .await;
             return;
         };
-        self.metrics.approval_asked();
+        self.scope_for(notify_room.as_deref()).approval_asked();
         if let Some(signing) = self.signing.as_mut() {
             // the time the agent asked, from its own clock, for the check of a signed answer; entries of settled requests go
             let now = (signing.wall)();
@@ -1669,7 +1697,7 @@ impl<C: Chat, L: Log> Session<C, L> {
         let Some(waiting) = self.waiting.remove(&decision.request.request_id) else {
             return;
         };
-        self.log_decision(&decision, &waiting.tool);
+        self.log_decision(&decision, &waiting);
         let allow = decision.behavior == Behavior::Allow;
         self.answer_agent(&waiting.acp_id, pick_option(&waiting.options, allow))
             .await;
@@ -1740,7 +1768,17 @@ impl<C: Chat, L: Log> Session<C, L> {
                         self.settings.approvers.clone()
                     }
                 }
-                _ => self.settings.allowed.clone(),
+                _ => {
+                    let mut targets = self.settings.allowed.clone();
+                    let mut rooms: Vec<String> = self.rooms.keys().cloned().collect();
+                    rooms.sort();
+                    for room in rooms {
+                        if !targets.contains(&room) {
+                            targets.push(room);
+                        }
+                    }
+                    targets
+                }
             }
         };
         for to in targets {

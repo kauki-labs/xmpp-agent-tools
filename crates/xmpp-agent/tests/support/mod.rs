@@ -279,11 +279,12 @@ impl Rig {
     ) -> Self {
         let chat = FakeChat::default();
         let log = MemoryLog::default();
-        let metrics = Metrics::new(&[]);
         let room_list: Vec<String> = rooms.iter().map(|r| (*r).to_owned()).collect();
+        let metrics = Metrics::new_both(&room_list);
         let (automated_tx, automated_rx) = mpsc::channel(16);
         let session = Session::new_both(settings, chat.clone(), log.clone(), &room_list)
             .with_metrics(metrics.scope(None))
+            .with_room_metrics(&metrics)
             .with_automated_prompts(automated_rx);
         let mut session = configure(session);
         let comms = session.comms_handle();

@@ -339,12 +339,11 @@ async fn run_rooms(
 /// Bind the metrics endpoint when the settings ask for one, and serve it for the life of the process. A bind that fails ends the
 /// start: an agent that was meant to be watched must not run unwatched.
 async fn start_metrics(settings: &Settings) -> Result<Metrics, String> {
-    let rooms = if settings.chat == ChatMode::Rooms {
-        settings.join_rooms.clone()
-    } else {
-        Vec::new()
+    let metrics = match settings.chat {
+        ChatMode::Rooms => Metrics::new(&settings.join_rooms),
+        ChatMode::Both => Metrics::new_both(&settings.join_rooms),
+        ChatMode::Dm => Metrics::new(&[]),
     };
-    let metrics = Metrics::new(&rooms);
     if let Some(address) = settings.metrics_listen {
         let listener = tokio::net::TcpListener::bind(address)
             .await
@@ -401,23 +400,12 @@ async fn run_both(
                 FileLog::new(&path),
                 &rooms,
                 events,
-                metrics.scope(None),
+                &metrics,
                 keys,
             )
             .await
         }
-        None => {
-            serve_both(
-                settings,
-                chat,
-                NoLog,
-                &rooms,
-                events,
-                metrics.scope(None),
-                keys,
-            )
-            .await
-        }
+        None => serve_both(settings, chat, NoLog, &rooms, events, &metrics, keys).await,
     };
     client.disconnect().await;
     outcome
@@ -429,11 +417,13 @@ async fn serve_both<C: Chat, L: Log>(
     log: L,
     rooms: &[String],
     mut events: mpsc::Receiver<Event>,
-    metrics: Scope,
+    metrics: &Metrics,
     keys: std::sync::Arc<Keys>,
 ) -> Result<(), String> {
     let signing = !settings.signing.keys.is_empty();
-    let mut session = Session::new_both(settings, chat, log, rooms).with_metrics(metrics);
+    let mut session = Session::new_both(settings, chat, log, rooms)
+        .with_metrics(metrics.scope(None))
+        .with_room_metrics(metrics);
     if signing {
         session = session.with_signing(keys, wall_clock());
     }

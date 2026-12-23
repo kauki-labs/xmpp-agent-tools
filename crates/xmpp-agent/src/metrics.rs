@@ -197,6 +197,24 @@ impl Metrics {
         }
     }
 
+    /// The counters for hybrid (`both`) mode: one unlabeled direct-message series set plus one labeled series set per room.
+    pub fn new_both(rooms: &[String]) -> Self {
+        let mut slots = Vec::with_capacity(rooms.len() + 1);
+        slots.push(Slot::default());
+        for room in rooms {
+            slots.push(Slot {
+                room: Some(room.to_lowercase()),
+                ..Slot::default()
+            });
+        }
+        Self {
+            inner: Arc::new(Inner {
+                slots,
+                reconnects: AtomicU64::new(0),
+            }),
+        }
+    }
+
     /// The handle for `room`; `None` is the direct-message agent. A room that was not configured gets a handle that counts nothing.
     pub fn scope(&self, room: Option<&str>) -> Scope {
         let wanted = room.map(str::to_lowercase);
@@ -390,6 +408,11 @@ impl Scope {
     /// A handle that counts nothing.
     pub fn none() -> Self {
         Self::default()
+    }
+
+    /// Return `true` when this scope is bound to a live metrics slot.
+    pub fn is_active(&self) -> bool {
+        self.metrics.is_some()
     }
 
     fn slot(&self) -> Option<&Slot> {

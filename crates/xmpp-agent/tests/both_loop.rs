@@ -149,8 +149,42 @@ async fn both_mode_should_enforce_sender_checks_and_room_limits_without_blocking
     rig.say(ALICE, "dm-still-works").await;
     rig.chat.wait_for(ALICE, "dm-still-works").await;
 
-    rig.wait_metric("xmppagent_messages_dropped_total{reason=\"rate_limit\"}", 1)
-        .await;
+    // Room-scoped drops carry room="..." labels; DM drops stay on the unlabeled series.
+    rig.wait_metric(
+        &format!("xmppagent_messages_dropped_total{{room=\"{ROOM_A}\",reason=\"rate_limit\"}}"),
+        1,
+    )
+    .await;
+    rig.wait_metric(
+        &format!("xmppagent_messages_dropped_total{{room=\"{ROOM_A}\",reason=\"not_addressed\"}}"),
+        1,
+    )
+    .await;
+    rig.wait_metric(
+        &format!(
+            "xmppagent_messages_dropped_total{{room=\"{ROOM_A}\",reason=\"sender_not_allowed\"}}"
+        ),
+        1,
+    )
+    .await;
+    rig.wait_metric(
+        "xmppagent_messages_dropped_total{reason=\"sender_not_allowed\"}",
+        1,
+    )
+    .await;
+    assert_eq!(
+        rig.metric(&format!(
+            "xmppagent_turns_started_total{{room=\"{ROOM_A}\"}}"
+        )),
+        Some(1)
+    );
+    assert_eq!(
+        rig.metric(&format!(
+            "xmppagent_turns_started_total{{room=\"{ROOM_B}\"}}"
+        )),
+        Some(1)
+    );
+    assert_eq!(rig.metric("xmppagent_turns_started_total"), Some(1));
 
     rig.finish().await.expect("clean end");
 }
@@ -167,8 +201,11 @@ async fn both_mode_should_enforce_bot_turn_cap_independently_per_room_and_allow_
     rig.chat.wait_for(ROOM_A, "bot-a1").await;
     rig.groupchat(ROOM_A, "bot", Some(&phone(BOT)), "helper: bot-a2")
         .await;
-    rig.wait_metric("xmppagent_messages_dropped_total{reason=\"turn_cap\"}", 1)
-        .await;
+    rig.wait_metric(
+        &format!("xmppagent_messages_dropped_total{{room=\"{ROOM_A}\",reason=\"turn_cap\"}}"),
+        1,
+    )
+    .await;
 
     // Bot still has its own 1-turn budget in ROOM_B, and Alice's DM still works.
     rig.groupchat(ROOM_B, "bot", Some(&phone(BOT)), "helper: bot-b1")
@@ -321,6 +358,21 @@ async fn both_mode_wrapper_surface_should_route_human_replies_in_both_channels()
             .any(|b| b.starts_with("tool: ")),
         "wrapper surface suppresses tool lines in rooms too"
     );
+
+    rig.finish().await.expect("clean end");
+}
+
+#[tokio::test]
+async fn both_mode_should_notify_both_dm_and_joined_rooms_when_agent_crashes_outside_human_turn() {
+    let rig = Rig::start_both(both_settings(&[ROOM_A, ROOM_B]), &[ROOM_A, ROOM_B]).await;
+
+    rig.automated_tx
+        .send("die".to_owned())
+        .await
+        .expect("send automated crash trigger");
+    rig.chat.wait_for(ALICE, "The agent stopped").await;
+    rig.chat.wait_for(ROOM_A, "The agent stopped").await;
+    rig.chat.wait_for(ROOM_B, "The agent stopped").await;
 
     rig.finish().await.expect("clean end");
 }
