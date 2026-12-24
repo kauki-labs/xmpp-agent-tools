@@ -266,6 +266,46 @@ impl Rig {
         }
     }
 
+    /// A hybrid (`both`) loop serving direct messages and `rooms` over one ACP session.
+    pub async fn start_both(settings: Settings, rooms: &[&str]) -> Self {
+        Self::start_both_configured(settings, rooms, |session| session).await
+    }
+
+    /// A hybrid (`both`) loop configured by `configure` before it starts.
+    pub async fn start_both_configured(
+        settings: Settings,
+        rooms: &[&str],
+        configure: impl FnOnce(Session<FakeChat, MemoryLog>) -> Session<FakeChat, MemoryLog>,
+    ) -> Self {
+        let chat = FakeChat::default();
+        let log = MemoryLog::default();
+        let room_list: Vec<String> = rooms.iter().map(|r| (*r).to_owned()).collect();
+        let metrics = Metrics::new_both(&room_list);
+        let (automated_tx, automated_rx) = mpsc::channel(16);
+        let session = Session::new_both(settings, chat.clone(), log.clone(), &room_list)
+            .with_metrics(metrics.scope(None))
+            .with_room_metrics(&metrics)
+            .with_automated_prompts(automated_rx);
+        let mut session = configure(session);
+        let comms = session.comms_handle();
+        session.start().await.expect("the agent starts");
+        let (tx, mut rx) = mpsc::channel(64);
+        let task = tokio::spawn(async move {
+            let outcome = session.run(&mut rx).await;
+            session.shutdown().await;
+            outcome
+        });
+        Self {
+            chat,
+            log,
+            metrics,
+            comms,
+            automated_tx,
+            tx,
+            task,
+        }
+    }
+
     /// The value of the series `name` (with its labels, as the endpoint prints it), or `None` when there is no such series.
     pub fn metric(&self, series: &str) -> Option<u64> {
         self.metrics.render().lines().find_map(|line| {

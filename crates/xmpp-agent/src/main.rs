@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use clap::Parser;
 use rmcp::ServiceExt;
 use tokio::sync::mpsc;
-use xmpp_agent::chat::{Chat, RoomChat};
+use xmpp_agent::chat::{Chat, HybridChat, RoomChat};
 use xmpp_agent::config::{ChatMode, Env, Settings};
 use xmpp_agent::discovery::Discovery;
 use xmpp_agent::log::{FileLog, Log, LogEvent, NoLog};
@@ -339,12 +339,11 @@ async fn run_rooms(
 /// Bind the metrics endpoint when the settings ask for one, and serve it for the life of the process. A bind that fails ends the
 /// start: an agent that was meant to be watched must not run unwatched.
 async fn start_metrics(settings: &Settings) -> Result<Metrics, String> {
-    let rooms = if settings.chat == ChatMode::Rooms {
-        settings.join_rooms.clone()
-    } else {
-        Vec::new()
+    let metrics = match settings.chat {
+        ChatMode::Rooms => Metrics::new(&settings.join_rooms),
+        ChatMode::Both => Metrics::new_both(&settings.join_rooms),
+        ChatMode::Dm => Metrics::new(&[]),
     };
-    let metrics = Metrics::new(&rooms);
     if let Some(address) = settings.metrics_listen {
         let listener = tokio::net::TcpListener::bind(address)
             .await
@@ -355,10 +354,94 @@ async fn start_metrics(settings: &Settings) -> Result<Metrics, String> {
     Ok(metrics)
 }
 
+/// Hybrid (`both`) mode: join every configured room and serve both direct messages and those rooms
+/// through one shared ACP session. Ends when the loop ends, the connection drops, or a signal comes.
+async fn run_both(
+    settings: Settings,
+    metrics: Metrics,
+    keys: std::sync::Arc<Keys>,
+) -> Result<(), String> {
+    let config = XmppConfig {
+        jid: settings.jid.clone(),
+        password: settings.password.expose().to_owned(),
+        server: settings.server.clone(),
+    };
+    let connected = match settings.xmpp_proxy.as_deref() {
+        Some(proxy) => XmppClient::connect_via(config, proxy).await,
+        None => XmppClient::connect(config).await,
+    };
+    let (client, events) = connected.map_err(|e| e.to_string())?;
+    let events = match settings.live_snapshot.clone() {
+        Some(path) => {
+            start_discovery(
+                &client,
+                events,
+                path,
+                &settings.join_rooms,
+                &settings.room_nick,
+            )
+            .await
+        }
+        None => events,
+    };
+    for room in &settings.join_rooms {
+        if let Err(error) = client.join_room(room, &settings.room_nick).await {
+            client.disconnect().await;
+            return Err(format!("cannot join {room}: {error}"));
+        }
+    }
+    let chat = HybridChat::new(client.clone(), &settings.join_rooms);
+    let rooms = settings.join_rooms.clone();
+    let outcome = match settings.log_path.clone() {
+        Some(path) => {
+            serve_both(
+                settings,
+                chat,
+                FileLog::new(&path),
+                &rooms,
+                events,
+                &metrics,
+                keys,
+            )
+            .await
+        }
+        None => serve_both(settings, chat, NoLog, &rooms, events, &metrics, keys).await,
+    };
+    client.disconnect().await;
+    outcome
+}
+
+async fn serve_both<C: Chat, L: Log>(
+    settings: Settings,
+    chat: C,
+    log: L,
+    rooms: &[String],
+    mut events: mpsc::Receiver<Event>,
+    metrics: &Metrics,
+    keys: std::sync::Arc<Keys>,
+) -> Result<(), String> {
+    let signing = !settings.signing.keys.is_empty();
+    let mut session = Session::new_both(settings, chat, log, rooms)
+        .with_metrics(metrics.scope(None))
+        .with_room_metrics(metrics);
+    if signing {
+        session = session.with_signing(keys, wall_clock());
+    }
+    session.start().await.map_err(|e| e.to_string())?;
+    let outcome = tokio::select! {
+        outcome = session.run(&mut events) => outcome.map_err(|e| e.to_string()),
+        () = shutdown_signal() => Ok(()),
+    };
+    session.shutdown().await;
+    outcome
+}
+
 async fn run(settings: Settings, keys: std::sync::Arc<Keys>) -> Result<(), String> {
     let metrics = start_metrics(&settings).await?;
-    if settings.chat == ChatMode::Rooms {
-        return run_rooms(settings, metrics, keys).await;
+    match settings.chat {
+        ChatMode::Rooms => return run_rooms(settings, metrics, keys).await,
+        ChatMode::Both => return run_both(settings, metrics, keys).await,
+        ChatMode::Dm => {}
     }
     let server = settings.server.clone();
     let config = XmppConfig {

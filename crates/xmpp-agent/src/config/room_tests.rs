@@ -17,6 +17,10 @@ fn rooms_file(extra: &str) -> String {
     format!("{MINIMAL}chat = \"rooms\"\njoin_rooms = [\"plans@rooms.chat.example.org\"]\n{extra}")
 }
 
+fn both_file(extra: &str) -> String {
+    format!("{MINIMAL}chat = \"both\"\njoin_rooms = [\"plans@rooms.chat.example.org\"]\n{extra}")
+}
+
 fn invalid(result: Result<Settings, ConfigError>, wanted: &'static str) {
     assert!(
         matches!(&result, Err(ConfigError::Invalid { field, .. }) if *field == wanted),
@@ -91,9 +95,10 @@ fn the_nick_should_default_to_the_local_part_of_the_jid() {
 #[rstest]
 #[case("room")]
 #[case("Rooms")]
+#[case("Both")]
 #[case("")]
 #[case("dm,rooms")]
-fn chat_should_be_dm_or_rooms_and_nothing_else(#[case] value: &str) {
+fn chat_should_be_dm_rooms_or_both_and_nothing_else(#[case] value: &str) {
     invalid(
         load(&format!("{MINIMAL}chat = \"{value}\"\n"), &Env::default()),
         "chat",
@@ -288,4 +293,50 @@ fn an_unknown_key_next_to_the_room_keys_should_still_be_refused() {
         load(&file, &Env::default()),
         Err(ConfigError::Parse(_))
     ));
+}
+
+#[test]
+fn both_mode_should_load_rooms_nick_and_limits_from_the_file() {
+    let file = both_file("room_nick = \"helper\"\nroom_rate_limit = 20\nagent_turn_cap = 5\n");
+    let s = load(&file, &Env::default()).expect("chat = both should be accepted");
+    assert_eq!(s.chat, ChatMode::Both);
+    assert_eq!(s.join_rooms, ["plans@rooms.chat.example.org"]);
+    assert_eq!(s.room_nick, "helper");
+    assert_eq!(s.room_rate_limit, 20);
+    assert_eq!(s.agent_turn_cap, 5);
+}
+
+#[test]
+fn both_mode_should_be_selectable_through_xat_chat_env() {
+    let file = format!("{MINIMAL}join_rooms = [\"plans@rooms.chat.example.org\"]\n");
+    let env = Env {
+        chat: Some("both".to_owned()),
+        ..Env::default()
+    };
+    let s = load(&file, &env).expect("XAT_CHAT=both should be accepted");
+    assert_eq!(s.chat, ChatMode::Both);
+    assert_eq!(s.join_rooms, ["plans@rooms.chat.example.org"]);
+}
+
+#[test]
+fn both_mode_should_refuse_an_empty_or_missing_room_list() {
+    invalid(
+        load(&format!("{MINIMAL}chat = \"both\"\n"), &Env::default()),
+        "join_rooms",
+    );
+    invalid(
+        load(
+            &format!("{MINIMAL}chat = \"both\"\njoin_rooms = []\n"),
+            &Env::default(),
+        ),
+        "join_rooms",
+    );
+}
+
+#[rstest]
+#[case::plus("a+b@chat.example.org".to_owned())]
+#[case::too_long(format!("{}@chat.example.org", "n".repeat(65)))]
+fn both_mode_should_refuse_a_jid_local_part_that_is_not_a_nick(#[case] jid: String) {
+    let file = with_jid(&both_file(""), &jid);
+    invalid(load(&file, &Env::default()), "room_nick");
 }
