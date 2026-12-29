@@ -690,3 +690,125 @@ async fn adversarial_malformed_permission_fails_closed() {
     server_task.await.unwrap();
     session.shutdown().await;
 }
+
+#[tokio::test]
+async fn stream_remote_eof_while_idle_should_emit_exited_and_reject_subsequent_prompts() {
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let transport = AcpTransport::from_tokio(client_read, client_write);
+
+    let (server_read, mut server_write) = tokio::io::split(server_io);
+    let mut server_lines = BufReader::new(server_read).lines();
+
+    let server_task = tokio::spawn(async move {
+        let line = server_lines.next_line().await.unwrap().unwrap();
+        let init_req: Value = serde_json::from_str(&line).unwrap();
+        let init_resp = json!({
+            "jsonrpc": "2.0",
+            "id": init_req["id"],
+            "result": { "protocolVersion": 1, "agentCapabilities": {} }
+        });
+        tokio::io::AsyncWriteExt::write_all(
+            &mut server_write,
+            format!("{init_resp}\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+
+        let line = server_lines.next_line().await.unwrap().unwrap();
+        let new_req: Value = serde_json::from_str(&line).unwrap();
+        let new_resp = json!({
+            "jsonrpc": "2.0",
+            "id": new_req["id"],
+            "result": { "sessionId": "s-idle-eof" }
+        });
+        tokio::io::AsyncWriteExt::write_all(&mut server_write, format!("{new_resp}\n").as_bytes())
+            .await
+            .unwrap();
+        tokio::io::AsyncWriteExt::flush(&mut server_write)
+            .await
+            .unwrap();
+        // Remote side vanishes while the session is idle (e.g. microVM restart).
+        drop(server_write);
+        drop(server_lines);
+    });
+
+    let (session, _info, mut rx) = AcpSession::connect(transport, SessionOptions::new())
+        .await
+        .unwrap();
+    server_task.await.unwrap();
+
+    let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("idle remote EOF must emit AgentEvent::Exited promptly");
+    assert!(
+        matches!(ev, Some(AgentEvent::Exited(_))),
+        "expected AgentEvent::Exited, got {ev:?}"
+    );
+    let prompt_res = session.prompt("hello after eof").await;
+    assert!(
+        matches!(prompt_res, Err(xmpp_agent_acp::Error::Exited(_))),
+        "prompt after remote EOF must return Error::Exited, got {prompt_res:?}"
+    );
+}
+
+#[tokio::test]
+async fn stream_remote_eof_mid_prompt_should_emit_exited_instead_of_hanging_busy() {
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let transport = AcpTransport::from_tokio(client_read, client_write);
+
+    let (server_read, mut server_write) = tokio::io::split(server_io);
+    let mut server_lines = BufReader::new(server_read).lines();
+
+    let server_task = tokio::spawn(async move {
+        let line = server_lines.next_line().await.unwrap().unwrap();
+        let init_req: Value = serde_json::from_str(&line).unwrap();
+        let init_resp = json!({
+            "jsonrpc": "2.0",
+            "id": init_req["id"],
+            "result": { "protocolVersion": 1, "agentCapabilities": {} }
+        });
+        tokio::io::AsyncWriteExt::write_all(
+            &mut server_write,
+            format!("{init_resp}\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+
+        let line = server_lines.next_line().await.unwrap().unwrap();
+        let new_req: Value = serde_json::from_str(&line).unwrap();
+        let new_resp = json!({
+            "jsonrpc": "2.0",
+            "id": new_req["id"],
+            "result": { "sessionId": "s-mid-prompt-eof" }
+        });
+        tokio::io::AsyncWriteExt::write_all(&mut server_write, format!("{new_resp}\n").as_bytes())
+            .await
+            .unwrap();
+        tokio::io::AsyncWriteExt::flush(&mut server_write)
+            .await
+            .unwrap();
+
+        // Wait for the prompt request, then drop the socket without answering.
+        let line = server_lines.next_line().await.unwrap().unwrap();
+        let prompt_req: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(prompt_req["method"], "session/prompt");
+        drop(server_write);
+        drop(server_lines);
+    });
+
+    let (session, _info, mut rx) = AcpSession::connect(transport, SessionOptions::new())
+        .await
+        .unwrap();
+    session.prompt("hello").await.unwrap();
+    server_task.await.unwrap();
+
+    let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("mid-prompt remote EOF must emit AgentEvent::Exited promptly");
+    assert!(
+        matches!(ev, Some(AgentEvent::Exited(_))),
+        "expected AgentEvent::Exited, got {ev:?}"
+    );
+}
