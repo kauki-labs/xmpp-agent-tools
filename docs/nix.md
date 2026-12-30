@@ -11,6 +11,9 @@ when a system is missing from a per-system output. `<system>` is `x86_64-linux`,
 | `packages.<system>.xmpp-agent` | The `xmpp-agent` binary. `nix run .#xmpp-agent -- --config agent.toml`. | All three systems |
 | `packages.<system>.xmpp-agent-provision` | The `xmpp-agent-provision` binary (creates bot accounts). | All three systems |
 | `packages.<system>.xmpp-agent-rights` | The rights service binary. | All three systems |
+| `packages.<system>.xmpp-agent-image` | Minimal non-root OCI image for `xmpp-agent` (published to GHCR). | Linux (`x86_64-linux`, `aarch64-linux`) |
+| `packages.<system>.xmpp-agent-provision-image` | Minimal non-root OCI image for `xmpp-agent-provision` (published to GHCR). | Linux (`x86_64-linux`, `aarch64-linux`) |
+| `packages.<system>.xmpp-agent-rights-image` | Minimal non-root OCI image for `xmpp-agent-rights` (published to GHCR). | Linux (`x86_64-linux`, `aarch64-linux`) |
 | `packages.<system>.default` | The `xmpp-agent-tools` workspace build. | All three systems |
 | `overlays.default` | Adds `pkgs.xmpp-agent`, `pkgs.xmpp-agent-provision` and `pkgs.xmpp-agent-rights` to your `pkgs`, built for its platform. | Any `pkgs` on the three systems |
 | `nixosModules.default`, `darwinModules.default` | One import for a host: the agent and the rights service on NixOS, the agent on macOS. The modules below stay exported one by one. | NixOS, nix-darwin |

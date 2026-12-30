@@ -1,0 +1,154 @@
+name: Container Images
+# Builds the x86_64-linux OCI images (xmpp-agent, xmpp-agent-provision, xmpp-agent-rights) via Nix,
+# pushes them to GHCR using the per-run GITHUB_TOKEN (zero static registry credentials), and attaches
+# keyless OIDC SLSA build-provenance attestations.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "flake.nix"
+      - "flake.lock"
+      - "crates/**"
+      - "nix/**"
+      - ".github/workflows/images.yaml"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+concurrency:
+  group: container-images-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  publish:
+    name: Build and publish OCI images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Build OCI images
+        id: build
+        run: |
+          set -euo pipefail
+          AGENT_TAR="$(nix build .#xmpp-agent-image --print-out-paths --no-link)"
+          PROVISION_TAR="$(nix build .#xmpp-agent-provision-image --print-out-paths --no-link)"
+          RIGHTS_TAR="$(nix build .#xmpp-agent-rights-image --print-out-paths --no-link)"
+          {
+            printf 'agent_tar=%s\n' "${AGENT_TAR}"
+            printf 'provision_tar=%s\n' "${PROVISION_TAR}"
+            printf 'rights_tar=%s\n' "${RIGHTS_TAR}"
+          } >> "${GITHUB_OUTPUT}"
+      - name: Push to GHCR
+        id: push
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_OWNER: ${{ github.repository_owner }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          AGENT_TAR: ${{ steps.build.outputs.agent_tar }}
+          PROVISION_TAR: ${{ steps.build.outputs.provision_tar }}
+          RIGHTS_TAR: ${{ steps.build.outputs.rights_tar }}
+        run: |
+          set -euo pipefail
+          OWNER_LOWER="${GITHUB_OWNER,,}"
+          SHORT_SHA="${GITHUB_SHA:0:12}"
+          TAGS=("sha-${SHORT_SHA}")
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAGS+=("${GITHUB_REF_NAME}")
+          elif [ "${GITHUB_REF_TYPE}" = "branch" ] && [ "${GITHUB_REF_NAME}" = "main" ]; then
+            TAGS+=("latest")
+          fi
+
+          SKOPEO="$(nix build --inputs-from . nixpkgs#skopeo.out --print-out-paths --no-link)/bin/skopeo"
+          mkdir -p "${HOME}/.docker"
+          chmod 700 "${HOME}/.docker"
+          AUTHFILE="${HOME}/.docker/config.json"
+          rm -f "${AUTHFILE}"
+          DIGESTFILE="$(mktemp)"
+          trap 'rm -f "${DIGESTFILE}"' EXIT
+
+          printf '%s' "${GITHUB_TOKEN}" | "${SKOPEO}" login \
+            --authfile "${AUTHFILE}" \
+            --username "${GITHUB_ACTOR}" \
+            --password-stdin \
+            ghcr.io
+
+          publish_one() {
+            local key="$1"
+            local repo_name="$2"
+            local tar_path="$3"
+            local image_name="ghcr.io/${OWNER_LOWER}/${repo_name}"
+
+            # Push archive once so every tag points to the exact same manifest digest.
+            "${SKOPEO}" copy \
+              --insecure-policy \
+              --authfile "${AUTHFILE}" \
+              --digestfile "${DIGESTFILE}" \
+              "docker-archive:${tar_path}" \
+              "docker://${image_name}:${TAGS[0]}"
+
+            local digest
+            digest="$(tr -d '[:space:]' < "${DIGESTFILE}")"
+            local tag
+            for tag in "${TAGS[@]:1}"; do
+              "${SKOPEO}" copy \
+                --insecure-policy \
+                --authfile "${AUTHFILE}" \
+                "docker://${image_name}@${digest}" \
+                "docker://${image_name}:${tag}"
+            done
+
+            echo "Published ${image_name}@${digest} (tags: ${TAGS[*]})"
+            {
+              printf '%s_name=%s\n' "${key}" "${image_name}"
+              printf '%s_digest=%s\n' "${key}" "${digest}"
+            } >> "${GITHUB_OUTPUT}"
+          }
+
+          publish_one agent xmpp-agent "${AGENT_TAR}"
+          publish_one provision xmpp-agent-provision "${PROVISION_TAR}"
+          publish_one rights xmpp-agent-rights "${RIGHTS_TAR}"
+      - name: Attest xmpp-agent provenance (keyless OIDC)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.push.outputs.agent_name }}
+          subject-digest: ${{ steps.push.outputs.agent_digest }}
+          push-to-registry: true
+      - name: Attest xmpp-agent-provision provenance (keyless OIDC)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.push.outputs.provision_name }}
+          subject-digest: ${{ steps.push.outputs.provision_digest }}
+          push-to-registry: true
+      - name: Attest xmpp-agent-rights provenance (keyless OIDC)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.push.outputs.rights_name }}
+          subject-digest: ${{ steps.push.outputs.rights_digest }}
+          push-to-registry: true
+      - name: Remove GHCR credentials
+        if: always()
+        run: rm -f "${HOME}/.docker/config.json"

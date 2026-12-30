@@ -72,6 +72,29 @@ let
         meta.mainProgram = name;
       }
     );
+
+  mkImage =
+    {
+      name,
+      package,
+      description,
+    }:
+    pkgs.dockerTools.buildLayeredImage {
+      inherit name;
+      tag = "latest";
+      contents = [ pkgs.cacert ];
+      config = {
+        User = "65532:65532";
+        Entrypoint = [ "${package}/bin/${name}" ];
+        Env = [
+          "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+        ];
+        Labels = {
+          "org.opencontainers.image.source" = "https://github.com/kauki-labs/xmpp-agent-tools";
+          "org.opencontainers.image.description" = description;
+        };
+      };
+    };
 in
 {
   inherit rustToolchain craneLib;
@@ -122,6 +145,23 @@ in
   # The agent and the provisioner.
   agentPackage = binaryPackage "xmpp-agent";
   provisionPackage = binaryPackage "xmpp-agent-provision";
+
+  # Minimal non-root OCI container images (Linux only; evaluated under stdenv.isLinux in flake.nix).
+  agentImage = mkImage {
+    name = "xmpp-agent";
+    package = binaryPackage "xmpp-agent";
+    description = "Connect humans on XMPP to a coding agent over ACP";
+  };
+  provisionImage = mkImage {
+    name = "xmpp-agent-provision";
+    package = binaryPackage "xmpp-agent-provision";
+    description = "Prosody XMPP account and room provisioner for sandboxed agents";
+  };
+  rightsImage = mkImage {
+    name = "xmpp-agent-rights";
+    package = binaryPackage "xmpp-agent-rights";
+    description = "HTTP rights service managing Prosody XMPP rooms and memberships";
+  };
 
   devShellPackages = [
     pkgs.cargo-mutants

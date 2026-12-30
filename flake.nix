@@ -191,15 +191,26 @@
               inherit pkgs;
               packages = config.packages;
             }
+            // import ./nix/image-check.nix {
+              inherit pkgs;
+              packages = config.packages;
+            }
             // {
               fmt = config.treefmt.build.check inputs.self;
             };
 
           # The workspace build: the libraries and the binaries (`xmpp-agent-rooms`).
-          packages.default = xat.package;
-          packages.xmpp-agent-rights = xat.rightsPackage;
-          packages.xmpp-agent = xat.agentPackage;
-          packages.xmpp-agent-provision = xat.provisionPackage;
+          packages = {
+            default = xat.package;
+            xmpp-agent-rights = xat.rightsPackage;
+            xmpp-agent = xat.agentPackage;
+            xmpp-agent-provision = xat.provisionPackage;
+          }
+          // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            xmpp-agent-image = xat.agentImage;
+            xmpp-agent-provision-image = xat.provisionImage;
+            xmpp-agent-rights-image = xat.rightsImage;
+          };
 
           # `nix run .#audit`: cargo audit against a fresh clone of the RustSec database (the weekly workflow runs it).
           apps.audit = {
