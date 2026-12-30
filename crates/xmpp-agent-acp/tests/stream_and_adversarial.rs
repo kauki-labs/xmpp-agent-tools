@@ -708,12 +708,9 @@ async fn stream_remote_eof_while_idle_should_emit_exited_and_reject_subsequent_p
             "id": init_req["id"],
             "result": { "protocolVersion": 1, "agentCapabilities": {} }
         });
-        tokio::io::AsyncWriteExt::write_all(
-            &mut server_write,
-            format!("{init_resp}\n").as_bytes(),
-        )
-        .await
-        .unwrap();
+        tokio::io::AsyncWriteExt::write_all(&mut server_write, format!("{init_resp}\n").as_bytes())
+            .await
+            .unwrap();
 
         let line = server_lines.next_line().await.unwrap().unwrap();
         let new_req: Value = serde_json::from_str(&line).unwrap();
@@ -769,12 +766,9 @@ async fn stream_remote_eof_mid_prompt_should_emit_exited_instead_of_hanging_busy
             "id": init_req["id"],
             "result": { "protocolVersion": 1, "agentCapabilities": {} }
         });
-        tokio::io::AsyncWriteExt::write_all(
-            &mut server_write,
-            format!("{init_resp}\n").as_bytes(),
-        )
-        .await
-        .unwrap();
+        tokio::io::AsyncWriteExt::write_all(&mut server_write, format!("{init_resp}\n").as_bytes())
+            .await
+            .unwrap();
 
         let line = server_lines.next_line().await.unwrap().unwrap();
         let new_req: Value = serde_json::from_str(&line).unwrap();
