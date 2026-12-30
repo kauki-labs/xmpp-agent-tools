@@ -14,7 +14,7 @@ pub const TOOL_LINE_MAX_CHARS: usize = 200;
 pub const TURN_ERROR_MAX_CHARS: usize = 200;
 
 /// The help text of `/help`.
-pub const HELP: &str = "Commands: /new starts a fresh session, /resume <id> loads a session, /mode [id] shows or switches mode, /model [id] shows or switches model, /stop cancels the turn, /status shows the state, /help shows this. Other /commands go to the agent when it has them.";
+pub const HELP: &str = "Commands: /new starts a fresh session, /resume <id> loads a session, /mode [id] shows or switches mode, /model [id] shows or switches model, /stop cancels the turn, /status shows the state, /help shows this. Other /commands go to the agent when it has them. You can use ! or // instead of / (for clients like Gajim that intercept leading slashes).";
 
 /// One short line for a tool call: formatted generically from ACP `kind`, `title`, and safe redacted fields of `raw_input`.
 /// Never prints file contents, edit diffs, or tool output.
@@ -497,7 +497,7 @@ mod text {
     #[test]
     fn help_should_list_the_commands_of_this_version() {
         for command in [
-            "/new", "/resume", "/mode", "/model", "/stop", "/status", "/help",
+            "/new", "/resume", "/mode", "/model", "/stop", "/status", "/help", "!", "//",
         ] {
             assert!(HELP.contains(command), "{command}");
         }
