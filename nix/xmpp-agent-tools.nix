@@ -146,7 +146,7 @@ in
   agentPackage = binaryPackage "xmpp-agent";
   provisionPackage = binaryPackage "xmpp-agent-provision";
 
-  # Minimal non-root OCI container images (Linux only; evaluated under stdenv.isLinux in flake.nix).
+  # Minimal non-root OCI container images (Linux only; evaluated under stdenv.hostPlatform.isLinux in flake.nix).
   agentImage = mkImage {
     name = "xmpp-agent";
     package = binaryPackage "xmpp-agent";
