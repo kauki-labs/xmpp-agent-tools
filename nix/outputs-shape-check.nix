@@ -11,7 +11,16 @@ let
   names = set: lib.sort lib.lessThan (builtins.attrNames set);
   sameSet = a: b: names (lib.genAttrs a (_: null)) == names (lib.genAttrs b (_: null));
 
-  # What the flake exports. `perSystem` outputs have these names on every system; the others have these names once.
+  # What the flake exports. `perSystem` outputs have these names on every system; `linuxPackages` exist only on Linux systems.
+  linuxSystems = [
+    "aarch64-linux"
+    "x86_64-linux"
+  ];
+  linuxPackages = [
+    "xmpp-agent-image"
+    "xmpp-agent-provision-image"
+    "xmpp-agent-rights-image"
+  ];
   perSystem = {
     packages = [
       "default"
@@ -25,6 +34,9 @@ let
     legacyPackages = [ ];
     checks = null; # the names change with every check: only the systems are fixed
   };
+  expectedFor =
+    set: system: expected:
+    expected ++ lib.optionals (set == "packages" && builtins.elem system linuxSystems) linuxPackages;
   flat = {
     overlays = [ "default" ];
     nixosModules = [
@@ -60,11 +72,14 @@ let
           ++ lib.optionals (expected != null) (
             lib.concatMap (
               system:
+              let
+                wanted = expectedFor set system expected;
+              in
               lib.optional
-                (outputs.${set} ? ${system} && !(sameSet (builtins.attrNames outputs.${set}.${system}) expected))
+                (outputs.${set} ? ${system} && !(sameSet (builtins.attrNames outputs.${set}.${system}) wanted))
                 "${set}.${system} has ${
                   builtins.toJSON (builtins.attrNames outputs.${set}.${system})
-                }, expected ${builtins.toJSON expected}"
+                }, expected ${builtins.toJSON wanted}"
             ) systems
           )
         )
@@ -91,15 +106,20 @@ let
         if expected == null then [ "${set}.<system>.<name>" ] else map (n: "${set}.<system>.${n}") expected
       ) perSystem
     )
+    ++ map (n: "packages.<system>.${n}") linuxPackages
     ++ [ "formatter.<system>" ]
     ++ lib.concatLists (lib.mapAttrsToList (set: expected: map (n: "${set}.${n}") expected) flat);
   # The platforms the table must give for each row, by row name. The check compares the cell, so a row that claims more or less than this
   # fails; an output added to the flake needs its platform stated here as well as in the table.
   threeSystems = "All three systems";
+  linuxOnly = "Linux (`x86_64-linux`, `aarch64-linux`)";
   platformOf = {
     "packages.<system>.xmpp-agent" = threeSystems;
     "packages.<system>.xmpp-agent-provision" = threeSystems;
     "packages.<system>.xmpp-agent-rights" = threeSystems;
+    "packages.<system>.xmpp-agent-image" = linuxOnly;
+    "packages.<system>.xmpp-agent-provision-image" = linuxOnly;
+    "packages.<system>.xmpp-agent-rights-image" = linuxOnly;
     "packages.<system>.default" = threeSystems;
     "apps.<system>.audit" = threeSystems;
     "devShells.<system>.default" = threeSystems;
