@@ -30,7 +30,7 @@ use tokio::time::timeout;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 use crate::bounded::{
-    MAX_FRAME_SIZE, bounded_incoming_lines, next_bounded_line, outgoing_lines_sink,
+    MAX_FRAME_SIZE, bounded_incoming_lines_with_eof, next_bounded_line, outgoing_lines_sink,
 };
 use crate::protocol::{
     AgentEvent, AgentInfo, ConfigOptionInfo, Error, McpCapabilitiesInfo, ModeInfo, ModesInfo,
@@ -129,9 +129,16 @@ impl Shared {
                         if lock.is_none() {
                             *lock = Some(e.message);
                         }
-                        let mut state = self.prompt_state.lock().unwrap();
-                        state.queue.clear();
-                        state.running = false;
+                        drop(lock);
+                        {
+                            let mut state = self.prompt_state.lock().unwrap();
+                            state.queue.clear();
+                            state.running = false;
+                        }
+                        // Unblock `connect_with` so the exit watcher emits `AgentEvent::Exited` even on write-side disconnect.
+                        if let Some(shutdown) = self.shutdown_tx.lock().unwrap().take() {
+                            let _ = shutdown.send(());
+                        }
                         break;
                     } else {
                         let _ = self
@@ -277,9 +284,10 @@ impl AcpSession {
             }
         };
 
+        let (eof_tx, eof_rx) = oneshot::channel::<Option<String>>();
         let lines = Lines::new(
             outgoing_lines_sink(outgoing),
-            bounded_incoming_lines(incoming, MAX_FRAME_SIZE),
+            bounded_incoming_lines_with_eof(incoming, MAX_FRAME_SIZE, Some(eof_tx)),
         );
         let (events_tx, events_rx) = mpsc::channel(EVENT_BUFFER);
         let pending_permissions = Arc::new(Mutex::new(HashMap::new()));
@@ -424,6 +432,8 @@ impl AcpSession {
 
         let (ready_tx, ready_rx) = oneshot::channel();
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let exit_reason = Arc::new(Mutex::new(None));
+        let exit_reason_eof = exit_reason.clone();
 
         let mut client_task = tokio::spawn(async move {
             Client
@@ -441,7 +451,19 @@ impl AcpSession {
                     if ready_tx.send(conn).is_err() {
                         return Ok(());
                     }
-                    let _ = shutdown_rx.await;
+                    tokio::select! {
+                        _ = shutdown_rx => {}
+                        eof = eof_rx => {
+                            if let Ok(Some(err)) = eof {
+                                let mut lock = exit_reason_eof.lock().unwrap();
+                                if lock.is_none() {
+                                    *lock = Some(format!("the connection closed with error: {err}"));
+                                }
+                            }
+                            // Yield once so any final response decoded just before EOF delivers its Done event first.
+                            tokio::task::yield_now().await;
+                        }
+                    }
                     Ok(())
                 })
                 .await
@@ -591,8 +613,6 @@ impl AcpSession {
             available_commands: Vec::new(),
         };
 
-        let exit_reason = Arc::new(Mutex::new(None));
-
         let session = AcpSession {
             session_id: session_id.clone(),
             info: info.clone(),
@@ -659,16 +679,31 @@ impl AcpSession {
         } else {
             let events_tx_exit = events_tx.clone();
             let exit_reason_exit = exit_reason.clone();
+            let shared_exit = Arc::clone(&session.shared);
             tokio::spawn(async move {
                 let res = client_task.await;
-                let detail = match res {
+                let fallback = match res {
                     Ok(Ok(())) => "the connection closed".to_string(),
                     Ok(Err(e)) => format!("the connection closed with error: {e}"),
                     Err(e) => format!("client task join error: {e}"),
                 };
-                {
+                let detail = {
                     let mut lock = exit_reason_exit.lock().unwrap();
-                    *lock = Some(detail.clone());
+                    lock.get_or_insert(fallback).clone()
+                };
+                {
+                    let mut state = shared_exit.prompt_state.lock().unwrap();
+                    state.queue.clear();
+                    state.running = false;
+                }
+                let pending: Vec<(String, Responder<RequestPermissionResponse>)> = {
+                    let mut map = shared_exit.pending_permissions.lock().unwrap();
+                    map.drain().collect()
+                };
+                for (_id, responder) in pending {
+                    let _ = responder.respond(RequestPermissionResponse::new(
+                        RequestPermissionOutcome::Cancelled,
+                    ));
                 }
                 let _ = events_tx_exit.send(AgentEvent::Exited(detail)).await;
             });

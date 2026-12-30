@@ -113,7 +113,11 @@ async fn both_mode_should_route_local_commands_back_to_the_channel_that_sent_the
     rig.chat.wait_for(ALICE, "Session:").await;
     assert!(rig.chat.bodies(ROOM_A).is_empty());
 
-    rig.groupchat(ROOM_A, "alice", Some(&phone(ALICE)), "/status")
+    rig.say(ALICE, "!help").await;
+    rig.chat.wait_for(ALICE, "Commands:").await;
+    assert!(rig.chat.bodies(ROOM_A).is_empty());
+
+    rig.groupchat(ROOM_A, "alice", Some(&phone(ALICE)), "!status")
         .await;
     rig.chat.wait_for(ROOM_A, "Session:").await;
 

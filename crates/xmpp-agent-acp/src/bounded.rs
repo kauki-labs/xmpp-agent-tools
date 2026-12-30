@@ -141,20 +141,40 @@ pub fn bounded_incoming_lines<R: AsyncRead + Unpin + Send + 'static>(
     reader: R,
     max_line: usize,
 ) -> impl futures::Stream<Item = io::Result<String>> + Send + 'static {
+    bounded_incoming_lines_with_eof(reader, max_line, None)
+}
+
+/// Like [`bounded_incoming_lines`], signaling `on_eof` once when the reader reaches EOF (`None`) or
+/// hits an I/O error (`Some(description)`).
+pub fn bounded_incoming_lines_with_eof<R: AsyncRead + Unpin + Send + 'static>(
+    reader: R,
+    max_line: usize,
+    on_eof: Option<tokio::sync::oneshot::Sender<Option<String>>>,
+) -> impl futures::Stream<Item = io::Result<String>> + Send + 'static {
     futures::stream::unfold(
-        (futures::io::BufReader::new(reader), max_line),
-        move |(mut reader, max)| async move {
+        (futures::io::BufReader::new(reader), max_line, on_eof),
+        move |(mut reader, max, mut on_eof)| async move {
             loop {
                 match next_bounded_line(&mut reader, max).await {
                     Ok(Some(Line::Text(line))) => {
-                        return Some((Ok(line), (reader, max)));
+                        return Some((Ok(line), (reader, max, on_eof)));
                     }
                     Ok(Some(Line::TooLong)) => {
                         // Drop oversized line and continue reading
                         continue;
                     }
-                    Ok(None) => return None,
-                    Err(e) => return Some((Err(e), (reader, max))),
+                    Ok(None) => {
+                        if let Some(tx) = on_eof.take() {
+                            let _ = tx.send(None);
+                        }
+                        return None;
+                    }
+                    Err(e) => {
+                        if let Some(tx) = on_eof.take() {
+                            let _ = tx.send(Some(e.to_string()));
+                        }
+                        return Some((Err(e), (reader, max, on_eof)));
+                    }
                 }
             }
         },
